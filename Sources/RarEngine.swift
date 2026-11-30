@@ -64,9 +64,24 @@ struct RarResult {
     var cancelled: Bool = false
 
     var ok: Bool { code == 0 || code == 1 }
-    var wrongPassword: Bool {
-        code == 11 || output.contains("Incorrect password") || output.contains("Wrong password")
-            || output.contains("Cannot open encrypted archive")
+    var wrongPassword: Bool { Self.isWrongPassword(code: code, output: output) }
+
+    /// Şifre hatası yalnız aracın kendi hata satırlarında aranır; dosya adları ("- ad", "Path = ad") sayılmaz.
+    /// Aksi halde adında "Wrong password" geçen bir dosya, arşivi sonsuz şifre sorusuna sokar.
+    static func isWrongPassword(code: Int32, output: String) -> Bool {
+        if code == 11 { return true }   // rar: yanlış şifre çıkış kodu
+        for raw in output.components(separatedBy: "\n") {
+            let line = raw.replacingOccurrences(of: "\u{8}", with: "").trimmingCharacters(in: .whitespaces)
+            // rar: "Incorrect password for …", "The specified password is incorrect."
+            if line.hasPrefix("Incorrect password") || line.hasPrefix("The specified password is incorrect") { return true }
+            // 7zz: "  0%    ERROR: Wrong password : ad", "ERROR: a.7z : Cannot open encrypted archive. Wrong password?"
+            guard let r = line.range(of: "ERROR:") else { continue }
+            let before = line[..<r.lowerBound].trimmingCharacters(in: .whitespaces)
+            guard before.isEmpty || before.range(of: #"^\d{1,3}%$"#, options: .regularExpression) != nil else { continue }
+            let after = line[r.upperBound...].trimmingCharacters(in: .whitespaces)
+            if after.hasPrefix("Wrong password : ") || after.hasSuffix("Cannot open encrypted archive. Wrong password?") { return true }
+        }
+        return false
     }
     var notArchive: Bool { output.contains("is not RAR archive") || output.contains("Cannot open the file as archive") }
 

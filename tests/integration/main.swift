@@ -184,6 +184,46 @@ do {
     expect(dirContents(dest), ["x.txt"], "plainExtractSkipsMetadata")
 }
 
+// MARK: - Görev 4: şifre hatası dosya adlarında aranmasın
+
+expect(RarResult.isWrongPassword(code: 0, output: "- Wrong password notlari.txt\nEverything is Ok"), false, "nameInExtractLog")
+expect(RarResult.isWrongPassword(code: 0, output: "Path = Wrong password notlari.txt"), false, "nameInListing")
+expect(RarResult.isWrongPassword(code: 0, output: "- ERROR: Wrong password : x.txt"), false, "errorLikeNameInLog")
+expect(RarResult.isWrongPassword(code: 2, output: "  0%    ERROR: Wrong password : src/b.txt"), true, "7zz wrong file password")
+expect(RarResult.isWrongPassword(code: 2, output: "ERROR: e.7z : Cannot open encrypted archive. Wrong password?"), true, "7zz encrypted headers")
+expect(RarResult.isWrongPassword(code: 11, output: ""), true, "rar code 11")
+expect(RarResult.isWrongPassword(code: 3, output: "Incorrect password for x.txt"), true, "rar incorrect password line")
+expect(RarResult.isWrongPassword(code: 2, output: "ERROR: Data Error : x.bin"), false, "data error is not a password error")
+
+do {
+    let d = tmpDir()
+    write(d + "/Wrong password notlari.txt", "x")
+    let arc = d + "/wp.zip"
+    make7z(["a", "-y", arc, "Wrong password notlari.txt"], cwd: d)
+    let listed = RarRunner.list(arc, password: nil).info
+    expect(listed != nil, true, "listingNotFlagged")
+    var info = listed ?? ArchiveInfo(path: arc, kind: .other, details: "", entries: [])
+    info.entries = [ArchiveEntry(name: "Wrong password notlari.txt", isDirectory: false)]
+    let r = runJobSync(Ops.extractStages(info: info, names: nil, dest: tmpDir(), password: nil, mode: .rename))
+    expect(r.wrongPassword, false, "extractLogNotFlagged")
+    expect(r.ok, true, "extractLogNotFlagged: ok")
+}
+do {
+    let d = tmpDir()
+    write(d + "/b.txt", "b")
+    let arc = d + "/enc.zip"
+    make7z(["a", "-y", "-psecret", arc, "b.txt"], cwd: d)
+    let bad = runJobSync(Ops.extractStages(info: listInfo(arc), names: nil, dest: tmpDir(), password: "yanlis", mode: .rename))
+    expect(bad.wrongPassword, true, "realWrongPasswordStillDetected")
+    let good = runJobSync(Ops.extractStages(info: listInfo(arc), names: nil, dest: tmpDir(), password: "secret", mode: .rename))
+    expect(good.ok, true, "correctPasswordNotFlagged: ok")
+    expect(good.wrongPassword, false, "correctPasswordNotFlagged")
+    let ench = d + "/ench.7z"
+    make7z(["a", "-y", "-psecret", "-mhe=on", ench, "b.txt"], cwd: d)
+    expect(RarRunner.list(ench, password: nil).isWrongPassword, true, "encryptedHeadersListStillDetected")
+    expect(RarRunner.list(ench, password: "yanlis").isWrongPassword, true, "encryptedHeadersWrongPwDetected")
+}
+
 // MARK: - Sonuç
 
 if failures > 0 {
