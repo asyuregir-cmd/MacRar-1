@@ -54,6 +54,8 @@ swiftc -swift-version 5 -module-name L10nCheck Sources/Localization.swift "$BUIL
 
 echo "▸ Birim testleri (tests/run.sh)"
 sh tests/run.sh
+echo "▸ Tümleşik sınamalar (tests/integration.sh)"
+sh tests/integration.sh
 
 echo "▸ Swift derleniyor (arm64 + x86_64)"
 for arch in arm64 x86_64; do

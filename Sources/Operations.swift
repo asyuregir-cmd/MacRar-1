@@ -298,16 +298,7 @@ enum Ops {
             guard let p = Dialogs.askPassword(archiveName: name(info.path)) else { completion(false, nil); return }
             pw = p
         }
-        let stages: [Stage]
-        switch info.kind {
-        case .rar:
-            stages = [(.rar, ["a", "-ep1", "-y"] + RarRunner.rarPasswordArgs(pw, encryptHeaders: info.headersEncrypted) + ["--", info.path] + items)]
-        case .other:
-            var args = ["a", "-y", "-bsp1", "-bb1", RarRunner.passwordArg7z(pw)]
-            if info.headersEncrypted { args.append("-mhe=on") }
-            stages = [(.sevenZip, args + ["--", info.path] + items)]
-        }
-        runJob(title: LF("Ekleniyor: %@", name(info.path)), stages: stages, host: host, totalFiles: nil) { r in
+        runJob(title: LF("Ekleniyor: %@", name(info.path)), stages: addStages(info: info, items: items, password: pw), host: host, totalFiles: nil) { r in
             if r.cancelled { completion(false, pw); return }
             if r.wrongPassword {
                 guard let p = Dialogs.askPassword(archiveName: name(info.path), wrong: true) else { completion(false, pw); return }
@@ -331,14 +322,7 @@ enum Ops {
             guard let p = Dialogs.askPassword(archiveName: name(info.path)) else { completion(false, nil); return }
             pw = p
         }
-        let stages: [Stage]
-        switch info.kind {
-        case .rar:
-            stages = [(.rar, ["d", "-y"] + RarRunner.rarPasswordArgs(pw) + ["--", info.path] + names)]
-        case .other:
-            stages = [(.sevenZip, ["d", "-y", "-bsp1", "-bb1", RarRunner.passwordArg7z(pw), "--", info.path] + names)]
-        }
-        runJob(title: LF("Siliniyor: %@", name(info.path)), stages: stages, host: host, totalFiles: nil) { r in
+        runJob(title: LF("Siliniyor: %@", name(info.path)), stages: deleteStages(info: info, names: names, password: pw), host: host, totalFiles: nil) { r in
             if r.cancelled { completion(false, pw); return }
             if r.wrongPassword {
                 guard let p = Dialogs.askPassword(archiveName: name(info.path), wrong: true) else { completion(false, pw); return }
@@ -347,6 +331,26 @@ enum Ops {
             }
             if !r.ok { Dialogs.error(L("Silme başarısız"), r.errorSummary, details: r.output) }
             completion(r.ok, pw)
+        }
+    }
+
+    static func addStages(info: ArchiveInfo, items: [String], password pw: String?) -> [Stage] {
+        switch info.kind {
+        case .rar:
+            return [(.rar, ["a", "-ep1", "-y"] + RarRunner.rarPasswordArgs(pw, encryptHeaders: info.headersEncrypted) + ["--", info.path] + items)]
+        case .other:
+            var args = ["a", "-y", "-bsp1", "-bb1"] + ToolArgs.updatePassword7z(pw)
+            if info.headersEncrypted, pw?.isEmpty == false { args.append("-mhe=on") }
+            return [(.sevenZip, args + ["--", info.path] + items)]
+        }
+    }
+
+    static func deleteStages(info: ArchiveInfo, names: [String], password pw: String?) -> [Stage] {
+        switch info.kind {
+        case .rar:
+            return [(.rar, ["d", "-y"] + RarRunner.rarPasswordArgs(pw) + ["--", info.path] + names)]
+        case .other:
+            return [(.sevenZip, ["d", "-y", "-bsp1", "-bb1"] + ToolArgs.updatePassword7z(pw) + ["--", info.path] + names)]
         }
     }
 
