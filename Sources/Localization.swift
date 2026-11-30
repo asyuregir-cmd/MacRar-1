@@ -32,6 +32,7 @@ enum L10n {
         // İşlem sonuçları
         "Arşiv açılamadı": "Could not open archive", "\"%@\" desteklenen bir arşiv değil.": "\"%@\" is not a supported archive.",
         "Çıkartma başarısız": "Extraction failed", "Çıkartma uyarılarla tamamlandı": "Extraction finished with warnings",
+        "Sıkıştırma uyarılarla tamamlandı": "Compression finished with warnings",
         "Çıkartma reddedildi": "Extraction refused",
         "Kaynak dosyalar Çöp'e taşınamadı": "Could not move the source files to the Trash",
         "Arşivde güvenli olmayan yollar var (../ veya mutlak yol). Bu arşiv çıkartılmadı.": "The archive contains unsafe paths (../ or absolute paths). It was not extracted.",

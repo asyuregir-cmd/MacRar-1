@@ -250,6 +250,22 @@ do {
     expect(o.sourcesToRemoveAfterSuccess(items: ["/a"]), [], "tgz without deleteAfter")
 }
 
+// MARK: - Görev 6: sıkıştırmada okunamayan dosya uyarısı
+
+do {
+    let d = tmpDir()
+    write(d + "/u/ok.txt", "a"); write(d + "/u/gizli.txt", "b")
+    chmod(d + "/u/gizli.txt", 0)
+    var o = CompressOptions(archivePath: d + "/u.zip"); o.format = .zip
+    let r = runJobSync(o.buildSteps(items: [d + "/u"]).map { ($0.tool, $0.args) }, cwd: d)
+    chmod(d + "/u/gizli.txt", 0o644)
+    expect(r.code, 1, "compressWarningCode")
+    expect(r.ok, true, "compressWarningStillOk")
+    expect(r.hasWarnings, true, "compressHasWarnings")
+    expect(r.errorSummary.contains("Permission denied"), true, "compressWarningSummary")
+    expect(RarResult(code: 0, output: "").hasWarnings, false, "noWarningsOnCleanRun")
+}
+
 // MARK: - Sonuç
 
 if failures > 0 {

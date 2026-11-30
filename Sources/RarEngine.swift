@@ -64,6 +64,8 @@ struct RarResult {
     var cancelled: Bool = false
 
     var ok: Bool { code == 0 || code == 1 }
+    /// Başarılı ama uyarılı (7zz/rar kod 1: okunamayan/atlanan dosya vb.)
+    var hasWarnings: Bool { code == 1 }
     var wrongPassword: Bool { Self.isWrongPassword(code: code, output: output) }
 
     /// Şifre hatası yalnız aracın kendi hata satırlarında aranır; dosya adları ("- ad", "Path = ad") sayılmaz.

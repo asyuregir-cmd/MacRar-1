@@ -291,8 +291,14 @@ enum Ops {
     }
 
     private static func runSteps(_ steps: [CompressOptions.Step], index: Int, archive: String, cwd: String,
-                                 host: NSWindow?, completion: @escaping (Bool, String) -> Void) {
-        guard index < steps.count else { completion(true, archive); return }
+                                 host: NSWindow?, warnings: [String] = [], completion: @escaping (Bool, String) -> Void) {
+        guard index < steps.count else {
+            // Okunamayan / atlanan dosyalar (kod 1): arşiv oluştu ama eksik olabilir, sessiz geçme
+            if !warnings.isEmpty {
+                Dialogs.info(L("Sıkıştırma uyarılarla tamamlandı"), warnings.joined(separator: "\n"))
+            }
+            completion(true, archive); return
+        }
         let step = steps[index]
         let suffix = steps.count > 1 ? " (\(index + 1)/\(steps.count))" : ""
         runJob(title: "\(L(step.title)): \(name(archive))\(suffix)", tool: step.tool, args: step.args, cwd: cwd, host: host, totalFiles: nil) { r in
@@ -307,7 +313,8 @@ enum Ops {
                 completion(false, archive)
                 return
             }
-            runSteps(steps, index: index + 1, archive: archive, cwd: cwd, host: host, completion: completion)
+            let more = r.hasWarnings ? warnings + [r.errorSummary] : warnings
+            runSteps(steps, index: index + 1, archive: archive, cwd: cwd, host: host, warnings: more, completion: completion)
         }
     }
 
