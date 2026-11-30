@@ -210,7 +210,18 @@ enum RarRunner {
         }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         processes.forEach { $0.waitUntilExit() }
-        return RarResult(code: last.terminationStatus, output: String(decoding: data, as: UTF8.self))
+        let status = pipelineStatus(processes.map { ($0.terminationStatus, $0.terminationReason == .uncaughtSignal) })
+        return RarResult(code: status, output: String(decoding: data, as: UTF8.self))
+    }
+
+    /// Boru hattının sonucu: son aşama hata (≥2) verdiyse onun kodu; yoksa sinyalle durdurulmamış
+    /// önceki bir aşamanın hatası (örn. bozuk .gz için dış 7zz'nin 2'si); yoksa son aşamanın kodu (0/1).
+    /// Sinyalle biten önceki aşamalar (son aşama erken kapanınca SIGPIPE, iptalde SIGTERM) sayılmaz.
+    static func pipelineStatus(_ stages: [(status: Int32, signaled: Bool)]) -> Int32 {
+        guard let last = stages.last else { return -1 }
+        if last.status != 0 && last.status != 1 { return last.status }
+        if let failed = stages.dropLast().first(where: { !$0.signaled && $0.status >= 2 }) { return failed.status }
+        return last.status
     }
 
     enum ListOutcome {
@@ -380,7 +391,10 @@ final class RarJob {
                 self.consume(rest)
                 self.flushPartial()
                 for p in self.processes where p !== proc && p.isRunning { p.terminate() }
-                let result = RarResult(code: proc.terminationStatus, output: self.output, cancelled: self.cancelled)
+                // Çalışan süreçte terminationStatus okumak çöker; önce hepsinin bitmesini bekle
+                self.processes.forEach { $0.waitUntilExit() }
+                let status = RarRunner.pipelineStatus(self.processes.map { ($0.terminationStatus, $0.terminationReason == .uncaughtSignal) })
+                let result = RarResult(code: status, output: self.output, cancelled: self.cancelled)
                 DispatchQueue.main.async { completion(result) }
             }
         }

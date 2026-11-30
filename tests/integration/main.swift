@@ -88,6 +88,37 @@ do {
     expect(names(arc, pw: "secret"), ["b.txt", "c.txt"], "addEncryptedHeaders: entries")
 }
 
+// MARK: - Görev 2: boru hattında önceki aşamanın hatası
+
+expect(RarRunner.pipelineStatus([(2, false), (0, false)]), 2, "pipe: first stage error wins")
+expect(RarRunner.pipelineStatus([(0, false), (0, false)]), 0, "pipe: all ok")
+expect(RarRunner.pipelineStatus([(13, true), (2, false)]), 2, "signaledEarlierStageIgnored")
+expect(RarRunner.pipelineStatus([(15, true), (0, false)]), 0, "pipe: cancelled earlier stage ignored")
+expect(RarRunner.pipelineStatus([(0, false), (1, false)]), 1, "pipe: last warning kept")
+expect(RarRunner.pipelineStatus([(0, false)]), 0, "pipe: single stage")
+
+do {
+    let d = tmpDir()
+    var bytes = [UInt8](repeating: 0, count: 300_000)
+    for i in bytes.indices { bytes[i] = UInt8.random(in: 0...255) }
+    try! FileManager.default.createDirectory(atPath: d + "/src", withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: d + "/src/a.bin", contents: Data(bytes))
+    write(d + "/src/b.txt", "merhaba")
+    let good = d + "/good.tar.gz"
+    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/tar"); p.arguments = ["-czf", good, "-C", d, "src"]
+    try! p.run(); p.waitUntilExit()
+    var data = try! Data(contentsOf: URL(fileURLWithPath: good))
+    data[150_000] ^= 0xFF
+    let bad = d + "/bad.tar.gz"
+    try! data.write(to: URL(fileURLWithPath: bad))
+
+    expect(runJobSync(Ops.testStages(info: listInfo(good), password: nil)).ok, true, "goodTarGz: test passes")
+    expect(runJobSync(Ops.testStages(info: listInfo(bad), password: nil)).ok, false, "badTarGz: test fails")
+    expect(RarRunner.runStages(Ops.testStages(info: listInfo(bad), password: nil)).ok, false, "badTarGz: sync runner")
+    let dest = tmpDir()
+    expect(runJobSync(Ops.extractStages(info: listInfo(bad), names: nil, dest: dest, password: nil, mode: .rename)).ok, false, "badTarGz: extract fails")
+}
+
 // MARK: - Sonuç
 
 if failures > 0 {

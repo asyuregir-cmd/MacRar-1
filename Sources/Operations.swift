@@ -181,14 +181,7 @@ enum Ops {
     }
 
     private static func runTest(info: ArchiveInfo, password: String?, host: NSWindow?, completion: @escaping (Bool, String?) -> Void) {
-        let stages: [Stage]
-        if info.tarCompressed {
-            stages = [(.sevenZip, ["x", "-so", RarRunner.passwordArg7z(password), "--", info.path]),
-                      (.sevenZip, ["t", "-si", "-ttar", "-bb1"])]
-        } else {
-            stages = [(.sevenZip, ["t", "-bsp1", "-bb1", RarRunner.passwordArg7z(password), "--", info.path])]
-        }
-        runJob(title: LF("Test ediliyor: %@", name(info.path)), stages: stages, host: host, totalFiles: info.entries.count) { r in
+        runJob(title: LF("Test ediliyor: %@", name(info.path)), stages: testStages(info: info, password: password), host: host, totalFiles: info.entries.count) { r in
             if r.cancelled { completion(false, password); return }
             if r.wrongPassword {
                 guard let pw = Dialogs.askPassword(archiveName: name(info.path), wrong: true) else { completion(false, password); return }
@@ -202,6 +195,14 @@ enum Ops {
             }
             completion(r.ok, password)
         }
+    }
+
+    static func testStages(info: ArchiveInfo, password: String?) -> [Stage] {
+        if info.tarCompressed {
+            return [(.sevenZip, ["x", "-so", RarRunner.passwordArg7z(password), "--", info.path]),
+                    (.sevenZip, ["t", "-si", "-ttar", "-bb1"])]
+        }
+        return [(.sevenZip, ["t", "-bsp1", "-bb1", RarRunner.passwordArg7z(password), "--", info.path])]
     }
 
     // MARK: Sıkıştırma
