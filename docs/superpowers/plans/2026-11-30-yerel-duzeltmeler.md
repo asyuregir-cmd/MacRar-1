@@ -29,7 +29,7 @@
 
 ---
 
-### Görev 1: Tümleşik sınama düzeni + şifresiz arşive ekleme/silme
+### Task 1: Tümleşik sınama düzeni + şifresiz arşive ekleme/silme
 
 **Files:**
 - Create: `tests/integration.sh`, `tests/integration/main.swift`, `tools/7zz`, `tools/7zip-license.txt` (tools/ git'e girmez, .gitignore'da)
@@ -72,7 +72,7 @@ expect(RarRunner.list(ench, password: nil).isWrongPassword, true, "addEncryptedH
 
 - [ ] **Adım 6: Kaydet** — `git commit -m "Şifresiz ZIP/7z'ye ekleme ve silme: boş -p verme"` (+ tümleşik sınama düzeni)
 
-### Görev 2: Boru hattında ilk aşamanın hatasını yutma
+### Task 2: Boru hattında ilk aşamanın hatasını yutma
 
 **Files:** Modify: `Sources/RarEngine.swift:188-214` (runStages), `:375-386` (RarJob terminationHandler); `Sources/Operations.swift:183-191` (test aşamaları). Test: `tests/integration/main.swift`
 
@@ -98,7 +98,7 @@ expect(runJobSync(Ops.testStages(info: listInfo(good), password: nil)).ok, true,
 - [ ] **Adım 4:** sınamalar geçer.
 - [ ] **Adım 5:** `git commit -m "Boru hattı: önceki aşamanın hata kodunu hesaba kat (bozuk tar.gz artık başarılı sayılmıyor)"`
 
-### Görev 3: `?` ve `*` içeren adlar joker sayılmasın
+### Task 3: `?` ve `*` içeren adlar joker sayılmasın
 
 **Files:** Modify: `Sources/ToolArgs.swift`, `Sources/RarEngine.swift` (ArchiveInfo, parse7zListing flush), `Sources/Operations.swift` (extractStages, addStages, deleteStages), `Sources/Dialogs.swift:493-498` (sevenZipCommon). Test: `tests/integration/main.swift`
 
@@ -124,7 +124,7 @@ expect(try! FileManager.default.contentsOfDirectory(atPath: d).sorted(), ["a?.tx
 - [ ] **Adım 4:** sınamalar + Görev 1–2 sınamaları geçer.
 - [ ] **Adım 5:** `git commit -m "Adında ? veya * olan dosyalar joker olarak eşleşmesin (-spd)"`
 
-### Görev 4: Şifre hatası dosya adlarında aranmasın
+### Task 4: Şifre hatası dosya adlarında aranmasın
 
 **Files:** Modify: `Sources/RarEngine.swift:63-67`. Test: `tests/integration/main.swift`
 
@@ -147,7 +147,7 @@ expect(RarResult.isWrongPassword(code: 11, output: ""), true, "rar code 11")
 - [ ] **Adım 3:** Uygula. **Adım 4:** geçer.
 - [ ] **Adım 5:** `git commit -m "Şifre hatasını yalnız hata satırlarında ara (dosya adındaki 'Wrong password' sonsuz soruya sokmasın)"`
 
-### Görev 5: tar.gz/xz/bz2 — kaynaklar iş bitmeden silinmesin, geçici tar hedef diskte
+### Task 5: tar.gz/xz/bz2 — kaynaklar iş bitmeden silinmesin, geçici tar hedef diskte
 
 **Files:** Modify: `Sources/Dialogs.swift:529-538` (buildSteps tar ailesi), `Sources/Operations.swift:261-285` (compress/runSteps). Test: `tests/integration/main.swift`
 
@@ -169,7 +169,7 @@ o.format = .zip; expect(o.sourcesToRemoveAfterSuccess(items: [src]), [], "zipUse
 - [ ] **Adım 2:** FAIL. **Adım 3:** Uygula. **Adım 4:** geçer.
 - [ ] **Adım 5:** `git commit -m "tar.gz/xz/bz2: kaynakları yalnız iş başarıyla bitince Çöp'e taşı; geçici tar hedef klasörde"`
 
-### Görev 6: Sıkıştırmada atlanan dosyalar uyarı olarak gösterilsin
+### Task 6: Sıkıştırmada atlanan dosyalar uyarı olarak gösterilsin
 
 **Files:** Modify: `Sources/Operations.swift:266-285`, `Sources/Localization.swift`. Test: `tests/integration/main.swift`
 
@@ -186,7 +186,7 @@ expect(r.errorSummary.contains("Permission denied"), true, "compressWarningSumma
 - [ ] **Adım 3:** Uygula. **Adım 4:** `sh build.sh` çeviri denetimi geçer.
 - [ ] **Adım 5:** `git commit -m "Sıkıştırmada okunamayan dosyaları uyarıyla bildir"`
 
-### Görev 7: RAR aracı yeniden kurulumu eskisini yenisi doğrulanmadan silmesin
+### Task 7: RAR aracı yeniden kurulumu eskisini yenisi doğrulanmadan silmesin
 
 **Files:** Modify: `Sources/RarTools.swift:47-63, 124-170`. Test: `tests/integration/main.swift`
 
@@ -207,7 +207,7 @@ expect(FileManager.default.fileExists(atPath: inst + ".yeni"), false, "installBa
 - [ ] **Adım 3:** Uygula. **Adım 4:** geçer.
 - [ ] **Adım 5:** `git commit -m "RAR aracı kurulumu: yenisi doğrulanmadan eskisini silme"`
 
-### Görev 8: Sürüm, derleme, kurulum, gerçek uygulamada deneme
+### Task 8: Sürüm, derleme, kurulum, gerçek uygulamada deneme
 
 **Files:** Modify: `Info.plist:63,65`, `RELEASE_NOTES.md` (Unreleased altına Türkçe kısa liste)
 
