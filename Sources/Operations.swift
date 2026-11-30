@@ -57,10 +57,17 @@ enum Ops {
             guard FolderAccess.ensure(folder, write: false) else { return nil }
         }
         var wrong = false
+        let startedWithPassword = password?.isEmpty == false
         while true {
             switch RarRunner.list(archive, password: password) {
             case .ok(var info):
                 if wrong { info.headersEncrypted = true }   // şifre olmadan listelenemedi
+                // Bilinen şifreyle yeniden listeleme (Yenile, ekleme/silme sonrası): 7zz çıktısı başlıkların şifreli
+                // olduğunu söylemez; şifresiz bir deneme yapılır, yoksa sonraki eklemede -mhe=on düşerdi
+                else if startedWithPassword, info.hasEncryptedFiles || info.entries.isEmpty,
+                        case .wrongPassword = RarRunner.list(archive, password: nil) {
+                    info.headersEncrypted = true
+                }
                 return info
             case .wrongPassword:
                 guard let pw = Dialogs.askPassword(archiveName: name(archive), wrong: wrong) else { return nil }
@@ -99,9 +106,8 @@ enum Ops {
         // seçilen klasörlerin altındaki üstveri girdileri tek tek dışlanır
         let skipMetadata: [String]
         if let names, ToolArgs.hasWildcards(names) {
-            skipMetadata = [ToolArgs.literalNames] + info.metadataNames
-                .filter { m in names.contains { m.hasPrefix($0 + "/") } }
-                .map { "-x!" + $0 }
+            let excluded = info.metadataNames.filter { m in names.contains { m.hasPrefix($0 + "/") } }
+            skipMetadata = [ToolArgs.literalNames] + ToolArgs.excludeListArgs(excluded)
         } else {
             skipMetadata = skipMetadataArgs
         }

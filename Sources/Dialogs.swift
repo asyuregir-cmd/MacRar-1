@@ -528,16 +528,19 @@ struct CompressOptions {
 
         case .tgz, .txz, .tbz2:
             let outer: String = format == .tgz ? "gzip" : (format == .txz ? "xz" : "bzip2")
-            // Geçici tar arşivin klasöründe: büyük kaynaklarda sistem diski dolmasın, taşıma aynı diskte kalsın.
+            // Geçici tar, arşivle aynı diskteki sistem geçici klasöründe (itemReplacementDirectory): büyük kaynaklarda
+            // sistem diski dolmaz, çökme/zorla kapatmada arkada kalan dosyayı sistem temizler. Adı arşivin adıdır
+            // (yedek.tar.gz → yedek.tar), çünkü gzip başlığına bu ad yazılır.
             // Kaynaklar burada silinmez (-sdel yok): 2. adım iptal edilir/başarısız olursa geçici tar da silinir
             // ve hiçbir şey kalmazdı. Silme, Ops.compress'te tüm adımlar bitince yapılır.
-            let tmpTar = ((archivePath as NSString).deletingLastPathComponent as NSString)
-                .appendingPathComponent(".MacRAR-\(UUID().uuidString).tar")
+            let tmpDir = Self.temporaryDirectory(near: archivePath)
+            let base = (((archivePath as NSString).lastPathComponent as NSString).deletingPathExtension as NSString).deletingPathExtension
+            let tmpTar = (tmpDir as NSString).appendingPathComponent((base.isEmpty ? "arsiv" : base) + ".tar")
             let step1 = ["a", "-y", "-bsp1", "-bb1", ToolArgs.literalNames, "-ttar"]
             let step2 = ["a", "-y", "-bsp1", "-bb1", "-t\(outer)", "-mx=\(mx)", "--", archivePath, tmpTar]
             return [
                 Step(title: L("Paketleniyor"), tool: .sevenZip, args: step1 + ["--", tmpTar] + items),
-                Step(title: L("Sıkıştırılıyor"), tool: .sevenZip, args: step2, cleanup: { try? FileManager.default.removeItem(atPath: tmpTar) }),
+                Step(title: L("Sıkıştırılıyor"), tool: .sevenZip, args: step2, cleanup: { try? FileManager.default.removeItem(atPath: tmpDir) }),
             ]
         }
     }
@@ -546,6 +549,19 @@ struct CompressOptions {
     /// (tar.gz/xz/bz2'de "kaynakları sil": iki adımlı olduğundan 7zz'nin -sdel'i kullanılmaz)
     /// Atlanan dosya olduysa (uyarı) ya da arşiv kaynak klasörlerden birinin içindeyse hiçbir şey silinmez:
     /// ilkinde arşive girmeyen dosya, ikincisinde arşivin kendisi Çöp'e giderdi.
+    /// Arşivin diskinde, sistemin temizlediği yeni bir geçici klasör; alınamazsa (salt okunur birim vb.)
+    /// arşivin yanında gizli bir klasör
+    static func temporaryDirectory(near archivePath: String) -> String {
+        let fm = FileManager.default
+        let target = URL(fileURLWithPath: (archivePath as NSString).deletingLastPathComponent)
+        if let u = try? fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: target, create: true) {
+            return u.path
+        }
+        let fallback = target.appendingPathComponent(".MacRAR-\(UUID().uuidString)").path
+        try? fm.createDirectory(atPath: fallback, withIntermediateDirectories: true)
+        return fallback
+    }
+
     /// tar.gz/xz/bz2'de "kaynakları sil": iki adımlı olduğundan 7zz'nin -sdel'i yerine iş sonunda Çöp'e taşınır
     var removesSourcesAfterSuccess: Bool { deleteAfter && (format == .tgz || format == .txz || format == .tbz2) }
 

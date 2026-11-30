@@ -269,13 +269,16 @@ for fmt in [ArchiveFormat.tgz, .txz, .tbz2] {
     let steps = o.buildSteps(items: [src])
     expect(steps.flatMap(\.args).contains("-sdel"), false, "tgzNoSdel \(fmt.ext)")
     let tmpTar = steps[0].args.last { $0.hasSuffix(".tar") } ?? ""
-    expect((tmpTar as NSString).deletingLastPathComponent, d, "tgzTempTarBesideArchive \(fmt.ext)")
+    // Geçici tar kullanıcının klasöründe değil, aynı diskteki sistem geçici klasöründe; adı arşivin adı
+    expect((tmpTar as NSString).deletingLastPathComponent.hasPrefix(d), false, "tgzTempTarNotInUserFolder \(fmt.ext)")
+    expect((tmpTar as NSString).lastPathComponent, "x.tar", "tgzTempTarNamedAfterArchive \(fmt.ext)")
     expect(o.sourcesToRemoveAfterSuccess(items: [src], hadWarnings: false), [src], "tgzRemovalList \(fmt.ext)")
     // 1. adım çalışır, 2. adım çalışmaz (iptal/başarısızlık benzetimi)
     expect(runJobSync([(steps[0].tool, steps[0].args)], cwd: d).ok, true, "tgz step1 ok \(fmt.ext)")
     expect(FileManager.default.fileExists(atPath: src + "/a.txt"), true, "tgzKeepsSourcesUntilSuccess \(fmt.ext)")
     steps.forEach { $0.cleanup?() }
     expect(FileManager.default.fileExists(atPath: tmpTar), false, "tgz cleanup removes temp tar \(fmt.ext)")
+    expect(FileManager.default.fileExists(atPath: (tmpTar as NSString).deletingLastPathComponent), false, "tgz cleanup removes temp dir \(fmt.ext)")
 }
 do {
     var o = CompressOptions(archivePath: tmpDir() + "/x.zip"); o.format = .zip; o.deleteAfter = true
@@ -398,6 +401,59 @@ do {
     expect(o.sourcesToRemoveAfterSuccess(items: ["/k/a", "/k/b"], hadWarnings: false), [], "trashSkippedWhenArchiveInsideSource")
     o.archivePath = "/k/ab.tar.gz"
     expect(o.sourcesToRemoveAfterSuccess(items: ["/k/a"], hadWarnings: false), ["/k/a"], "trash: sibling prefix is not inside")
+}
+
+// MARK: - Ertelenen küçükler
+
+// gzip başlığına geçici tar'ın adı değil arşivin adı yazılsın
+do {
+    let d = tmpDir()
+    write(d + "/kaynak/a.txt", "a")
+    var o = CompressOptions(archivePath: d + "/yedek.tar.gz"); o.format = .tgz
+    for st in o.buildSteps(items: [d + "/kaynak"]) {
+        _ = runJobSync([(st.tool, st.args)], cwd: d)
+        st.cleanup?()
+    }
+    let l = RarRunner.run(.sevenZip, ["l", "-slt", "--", d + "/yedek.tar.gz"])
+    expect(l.output.contains("Path = yedek.tar"), true, "gzipHeaderHasArchiveName")
+    expect(l.output.contains(".MacRAR-"), false, "gzipHeaderNoTempName")
+}
+
+// Jokerli seçimde üstveri dışlaması komut satırına değil liste dosyasına yazılsın (ARG_MAX)
+do {
+    var info = ArchiveInfo(path: "/x.zip", kind: .other, details: "", entries: [])
+    info.metadataNames = (1...3000).map { "d?r/._f\($0).txt" } + ["other/._a"]
+    let args = Ops.extractStages(info: info, names: ["d?r"], dest: "/tmp/x", password: nil, mode: .rename)[0].args
+    expect(args.contains { $0.hasPrefix("-x!") }, false, "literalExcludeNoInlineArgs")
+    let listArg = args.first { $0.hasPrefix("-x@") } ?? ""
+    expect(listArg.isEmpty, false, "literalExcludeUsesListFile")
+    let listed = (try? String(contentsOfFile: String(listArg.dropFirst(3)), encoding: .utf8)) ?? ""
+    expect(listed.components(separatedBy: "\n").filter { !$0.isEmpty }.count, 3000, "literalExcludeListHasOnlySelected")
+    let none = Ops.extractStages(info: info, names: ["plain"], dest: "/tmp/x", password: nil, mode: .rename)[0].args
+    expect(none.contains { $0.hasPrefix("-x@") }, false, "noListFileWithoutWildcards")
+}
+
+// Şifreli başlıklı 7z: bilinen şifreyle yeniden listelemede "şifreli başlık" bilgisi kaybolmasın
+do {
+    let d = tmpDir()
+    write(d + "/b.txt", "b")
+    make7z(["a", "-y", "-psecret", "-mhe=on", d + "/h.7z", "b.txt"], cwd: d)
+    make7z(["a", "-y", "-psecret", d + "/p.7z", "b.txt"], cwd: d)
+    var pw: String? = "secret"
+    expect(Ops.listInteractive(archive: d + "/h.7z", password: &pw)?.headersEncrypted, true, "relistKeepsHeadersEncrypted")
+    var pw2: String? = "secret"
+    expect(Ops.listInteractive(archive: d + "/p.7z", password: &pw2)?.headersEncrypted, false, "relistPlainHeadersNotEncrypted")
+}
+
+// Liste dosyası Türkçe adlarla da çalışsın (-scsUTF-8)
+do {
+    let d = tmpDir()
+    write(d + "/ç?ğ/x.txt", "1"); write(d + "/ç?ğ/._öşü.txt", "meta")
+    let arc = d + "/tr.zip"
+    make7z(["a", "-y", "-spd", arc, "ç?ğ"], cwd: d)
+    let dest = tmpDir()
+    expect(runJobSync(Ops.extractStages(info: listInfo(arc), names: ["ç?ğ"], dest: dest, password: nil, mode: .rename)).ok, true, "literalExcludeTurkish ok")
+    expect(dirContents(dest + "/ç?ğ"), ["x.txt"], "literalExcludeTurkishSkipsMetadata")
 }
 
 // MARK: - Sonuç

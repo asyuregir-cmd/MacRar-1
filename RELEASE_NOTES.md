@@ -1,3 +1,11 @@
+## MacRAR 1.4.4.2 (yerel düzeltmeler)
+
+**Düzeltmeler**
+- tar.gz/xz/bz2 için geçici tar artık arşivle aynı diskteki sistem geçici klasöründe; çökme ya da zorla kapatmada arkada gizli dosya kalmıyor, sistem temizliyor.
+- tar.gz içindeki gzip başlığına geçici dosyanın adı değil arşivin adı yazılıyor (yedek.tar.gz → yedek.tar).
+- Adında ? veya * olan klasör çıkartılırken macOS üstverisi dışlaması liste dosyasıyla veriliyor; çok sayıda dosyada komut satırı sınırına takılmıyor.
+- Şifreli başlıklı 7z, bilinen şifreyle yeniden listelendiğinde "şifreli başlık" bilgisini kaybetmiyor.
+
 ## MacRAR 1.4.4.1 (yerel düzeltmeler)
 
 **Düzeltmeler**
