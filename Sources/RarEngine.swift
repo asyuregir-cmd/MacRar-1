@@ -29,6 +29,9 @@ struct ArchiveInfo {
     var details: String
     var entries: [ArchiveEntry]
     var headersEncrypted: Bool = false
+    /// Listelemede gizlenen macOS üstverisi girdilerinin (__MACOSX, ._ad) ham adları; jokersiz (-spd)
+    /// çıkartmada -xr! desenleri çalışmadığından bunlar tek tek dışlanır
+    var metadataNames: [String] = []
     /// tar.gz / tar.xz gibi: dış katman 7zz ile açılıp iç tar'a aktarılır
     var tarCompressed: Bool { Formats.isTarCompressed(path) }
 
@@ -276,12 +279,13 @@ enum RarRunner {
         if Formats.isTarCompressed(path), type.isEmpty { type = "tar" }
 
         var entries: [ArchiveEntry] = []
+        var metadataNames: [String] = []
         var block: [String: String] = [:]
         func flush() {
             defer { block = [:] }
             guard let name = block["Path"], !name.isEmpty else { return }
             // macOS üstverisi (__MACOSX, ._ad): Finder gibi gösterilmez, sayılmaz, çıkartılmaz
-            if ArchivePath.isAppleMetadata(name) { return }
+            if ArchivePath.isAppleMetadata(name) { metadataNames.append(name); return }
             let attrs = block["Attributes"] ?? ""
             let isDir = block["Folder"] == "+" || attrs.hasPrefix("D")
             var e = ArchiveEntry(name: name.hasSuffix("/") ? String(name.dropLast()) : name, isDirectory: isDir)
@@ -326,6 +330,7 @@ enum RarRunner {
         if volumes > 1 { parts.append("\(volumes) volume") }
         var info = ArchiveInfo(path: path, kind: kind, details: parts.joined(separator: ", "), entries: entries)
         info.headersEncrypted = false
+        info.metadataNames = metadataNames
         return info
     }
 }

@@ -95,13 +95,23 @@ enum Ops {
 
     static func extractStages(info: ArchiveInfo, names: [String]?, dest: String, password: String?, mode: OverwriteArg) -> [Stage] {
         let ow = mode == .overwrite ? "-aoa" : (mode == .rename ? "-aou" : "-aos")
+        // Seçilen adlarda ? veya * varsa joker kapatılır (-spd); o zaman -xr! desenleri de çalışmaz,
+        // seçilen klasörlerin altındaki üstveri girdileri tek tek dışlanır
+        let skipMetadata: [String]
+        if let names, ToolArgs.hasWildcards(names) {
+            skipMetadata = [ToolArgs.literalNames] + info.metadataNames
+                .filter { m in names.contains { m.hasPrefix($0 + "/") } }
+                .map { "-x!" + $0 }
+        } else {
+            skipMetadata = skipMetadataArgs
+        }
         if info.tarCompressed {
-            var inner = ["x", "-si", "-ttar", "-y", "-bb1", ow, "-o" + dest] + skipMetadataArgs
+            var inner = ["x", "-si", "-ttar", "-y", "-bb1", ow, "-o" + dest] + skipMetadata
             if let names { inner += ["--"] + names }
             return [(.sevenZip, ["x", "-so", RarRunner.passwordArg7z(password), "--", info.path]),
                     (.sevenZip, inner)]
         }
-        var args = ["x", "-y", "-bsp1", "-bb1", ow, RarRunner.passwordArg7z(password), "-o" + dest] + skipMetadataArgs + ["--", info.path]
+        var args = ["x", "-y", "-bsp1", "-bb1", ow, RarRunner.passwordArg7z(password), "-o" + dest] + skipMetadata + ["--", info.path]
         if let names { args += names }
         return [(.sevenZip, args)]
     }
@@ -340,7 +350,7 @@ enum Ops {
         case .rar:
             return [(.rar, ["a", "-ep1", "-y"] + RarRunner.rarPasswordArgs(pw, encryptHeaders: info.headersEncrypted) + ["--", info.path] + items)]
         case .other:
-            var args = ["a", "-y", "-bsp1", "-bb1"] + ToolArgs.updatePassword7z(pw)
+            var args = ["a", "-y", "-bsp1", "-bb1", ToolArgs.literalNames] + ToolArgs.updatePassword7z(pw)
             if info.headersEncrypted, pw?.isEmpty == false { args.append("-mhe=on") }
             return [(.sevenZip, args + ["--", info.path] + items)]
         }
@@ -351,7 +361,7 @@ enum Ops {
         case .rar:
             return [(.rar, ["d", "-y"] + RarRunner.rarPasswordArgs(pw) + ["--", info.path] + names)]
         case .other:
-            return [(.sevenZip, ["d", "-y", "-bsp1", "-bb1"] + ToolArgs.updatePassword7z(pw) + ["--", info.path] + names)]
+            return [(.sevenZip, ["d", "-y", "-bsp1", "-bb1", ToolArgs.literalNames] + ToolArgs.updatePassword7z(pw) + ["--", info.path] + names)]
         }
     }
 

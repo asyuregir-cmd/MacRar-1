@@ -491,7 +491,7 @@ struct CompressOptions {
     private var mx: Int { [0, 1, 3, 5, 7, 9][max(0, min(5, level))] }
 
     private var sevenZipCommon: [String] {
-        var a = ["a", "-y", "-bsp1", "-bb1"]
+        var a = ["a", "-y", "-bsp1", "-bb1", ToolArgs.literalNames]
         if let v = volumeSize, !v.isEmpty, format.supportsVolumes { a.append("-v\(v)") }
         if deleteAfter { a.append("-sdel") }
         return a
@@ -529,7 +529,7 @@ struct CompressOptions {
         case .tgz, .txz, .tbz2:
             let outer: String = format == .tgz ? "gzip" : (format == .txz ? "xz" : "bzip2")
             let tmpTar = NSTemporaryDirectory() + "Archiver-\(UUID().uuidString).tar"
-            var step1 = ["a", "-y", "-bsp1", "-bb1", "-ttar"]
+            var step1 = ["a", "-y", "-bsp1", "-bb1", ToolArgs.literalNames, "-ttar"]
             if deleteAfter { step1.append("-sdel") }
             let step2 = ["a", "-y", "-bsp1", "-bb1", "-t\(outer)", "-mx=\(mx)", "--", archivePath, tmpTar]
             return [

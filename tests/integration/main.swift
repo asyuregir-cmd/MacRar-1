@@ -48,8 +48,17 @@ func names(_ path: String, pw: String? = nil) -> [String] {
     listInfo(path, pw: pw).entries.map(\.name).sorted()
 }
 
+/// Klasör içeriği. FileManager.contentsOfDirectory "._" AppleDouble dosyalarını gizler; burada tam onları
+/// aradığımızdan readdir kullanılır.
 func dirContents(_ path: String) -> [String] {
-    ((try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []).sorted()
+    guard let dir = opendir(path) else { return [] }
+    defer { closedir(dir) }
+    var out: [String] = []
+    while let ent = readdir(dir) {
+        let name = withUnsafePointer(to: ent.pointee.d_name) { $0.withMemoryRebound(to: CChar.self, capacity: 1024) { String(cString: $0) } }
+        if name != "." && name != ".." { out.append(name) }
+    }
+    return out.sorted()
 }
 
 /// Uygulamanın ilerleme penceresinin kullandığı RarJob'ı çalıştırır ve bitmesini bekler
@@ -117,6 +126,62 @@ do {
     expect(RarRunner.runStages(Ops.testStages(info: listInfo(bad), password: nil)).ok, false, "badTarGz: sync runner")
     let dest = tmpDir()
     expect(runJobSync(Ops.extractStages(info: listInfo(bad), names: nil, dest: dest, password: nil, mode: .rename)).ok, false, "badTarGz: extract fails")
+}
+
+// MARK: - Görev 3: ? ve * içeren adlar joker sayılmasın
+
+func wildZip() -> (dir: String, arc: String) {
+    let d = tmpDir()
+    write(d + "/a1.txt", "1"); write(d + "/a?.txt", "2"); write(d + "/a2.txt", "3")
+    write(d + "/d?r/x.txt", "4"); write(d + "/d?r/._z.txt", "meta"); write(d + "/d1r/x.txt", "5")
+    let arc = d + "/wild.zip"
+    make7z(["a", "-y", "-spd", arc, "a1.txt", "a?.txt", "a2.txt", "d?r", "d1r"], cwd: d)
+    return (d, arc)
+}
+
+expect(ToolArgs.hasWildcards(["a.txt", "dir/b"]), false, "hasWildcards: plain")
+expect(ToolArgs.hasWildcards(["a?.txt"]), true, "hasWildcards: ?")
+expect(ToolArgs.hasWildcards(["*.txt"]), true, "hasWildcards: *")
+
+do {
+    let (_, arc) = wildZip()
+    expect(listInfo(arc).metadataNames, ["d?r/._z.txt"], "metadataNames collected")
+    expect(runJobSync(Ops.deleteStages(info: listInfo(arc), names: ["a?.txt"], password: nil)).ok, true, "literalDelete ok")
+    expect(names(arc).filter { !$0.hasPrefix("d") }, ["a1.txt", "a2.txt"], "literalDelete: only a?.txt removed")
+}
+do {
+    let (_, arc) = wildZip()
+    let dest = tmpDir()
+    expect(runJobSync(Ops.extractStages(info: listInfo(arc), names: ["a?.txt"], dest: dest, password: nil, mode: .rename)).ok, true, "literalExtract ok")
+    expect(dirContents(dest), ["a?.txt"], "literalExtract: only a?.txt")
+    let dest2 = tmpDir()
+    expect(runJobSync(Ops.extractStages(info: listInfo(arc), names: ["d?r"], dest: dest2, password: nil, mode: .rename)).ok, true, "literalExtractDir ok")
+    expect(dirContents(dest2), ["d?r"], "literalExtractDir: only d?r")
+    expect(dirContents(dest2 + "/d?r"), ["x.txt"], "literalExtractStillSkipsMetadata")
+}
+do {
+    let (d, _) = wildZip()
+    let arc = d + "/added.zip"
+    make7z(["a", "-y", arc, "a1.txt"], cwd: d)
+    expect(runJobSync(Ops.addStages(info: listInfo(arc), items: [d + "/a?.txt"], password: nil)).ok, true, "literalAdd ok")
+    expect(names(arc), ["a1.txt", "a?.txt"], "literalAdd: only a?.txt added")
+}
+do {
+    let d = tmpDir()
+    write(d + "/a1.txt", "1"); write(d + "/a?.txt", "2")
+    var o = CompressOptions(archivePath: d + "/new.zip"); o.format = .zip
+    let r = runJobSync(o.buildSteps(items: [d + "/a?.txt"]).map { ($0.tool, $0.args) }, cwd: d)
+    expect(r.ok, true, "literalCompress ok")
+    expect(names(d + "/new.zip"), ["a?.txt"], "literalCompress: only a?.txt")
+}
+do {
+    let d = tmpDir()
+    write(d + "/x.txt", "1"); write(d + "/__MACOSX/._x.txt", "m"); write(d + "/._y.txt", "m")
+    let arc = d + "/meta.zip"
+    make7z(["a", "-y", arc, "x.txt", "__MACOSX", "._y.txt"], cwd: d)
+    let dest = tmpDir()
+    expect(runJobSync(Ops.extractStages(info: listInfo(arc), names: nil, dest: dest, password: nil, mode: .rename)).ok, true, "plainExtract ok")
+    expect(dirContents(dest), ["x.txt"], "plainExtractSkipsMetadata")
 }
 
 // MARK: - Sonuç
