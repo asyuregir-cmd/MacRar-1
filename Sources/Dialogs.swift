@@ -528,15 +528,25 @@ struct CompressOptions {
 
         case .tgz, .txz, .tbz2:
             let outer: String = format == .tgz ? "gzip" : (format == .txz ? "xz" : "bzip2")
-            let tmpTar = NSTemporaryDirectory() + "Archiver-\(UUID().uuidString).tar"
-            var step1 = ["a", "-y", "-bsp1", "-bb1", ToolArgs.literalNames, "-ttar"]
-            if deleteAfter { step1.append("-sdel") }
+            // Geçici tar arşivin klasöründe: büyük kaynaklarda sistem diski dolmasın, taşıma aynı diskte kalsın.
+            // Kaynaklar burada silinmez (-sdel yok): 2. adım iptal edilir/başarısız olursa geçici tar da silinir
+            // ve hiçbir şey kalmazdı. Silme, Ops.compress'te tüm adımlar bitince yapılır.
+            let tmpTar = ((archivePath as NSString).deletingLastPathComponent as NSString)
+                .appendingPathComponent(".MacRAR-\(UUID().uuidString).tar")
+            let step1 = ["a", "-y", "-bsp1", "-bb1", ToolArgs.literalNames, "-ttar"]
             let step2 = ["a", "-y", "-bsp1", "-bb1", "-t\(outer)", "-mx=\(mx)", "--", archivePath, tmpTar]
             return [
                 Step(title: L("Paketleniyor"), tool: .sevenZip, args: step1 + ["--", tmpTar] + items),
                 Step(title: L("Sıkıştırılıyor"), tool: .sevenZip, args: step2, cleanup: { try? FileManager.default.removeItem(atPath: tmpTar) }),
             ]
         }
+    }
+
+    /// Sıkıştırma tamamen başarıyla bittikten sonra Çöp'e taşınacak kaynaklar
+    /// (tar.gz/xz/bz2'de "kaynakları sil": iki adımlı olduğundan 7zz'nin -sdel'i kullanılmaz)
+    func sourcesToRemoveAfterSuccess(items: [String]) -> [String] {
+        guard deleteAfter, format == .tgz || format == .txz || format == .tbz2 else { return [] }
+        return items
     }
 
     /// Ayarlardaki varsayılanlarla seçenek nesnesi

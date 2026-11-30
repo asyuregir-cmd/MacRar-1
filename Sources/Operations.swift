@@ -271,7 +271,23 @@ enum Ops {
         }
         let cwd = (o.archivePath as NSString).deletingLastPathComponent
         let steps = o.buildSteps(items: items)
-        runSteps(steps, index: 0, archive: o.archivePath, cwd: cwd, host: host, completion: completion)
+        let removeAfter = o.sourcesToRemoveAfterSuccess(items: items)
+        runSteps(steps, index: 0, archive: o.archivePath, cwd: cwd, host: host) { ok, path in
+            if ok, !removeAfter.isEmpty { trashSources(removeAfter) }
+            completion(ok, path)
+        }
+    }
+
+    /// Kaynakları Çöp'e taşır (geri alınabilir); taşınamayanları bildirir
+    private static func trashSources(_ paths: [String]) {
+        var failed: [String] = []
+        for p in paths {
+            do { try FileManager.default.trashItem(at: URL(fileURLWithPath: p), resultingItemURL: nil) }
+            catch { failed.append(name(p)) }
+        }
+        if !failed.isEmpty {
+            Dialogs.error(L("Kaynak dosyalar Çöp'e taşınamadı"), failed.prefix(10).joined(separator: "\n"))
+        }
     }
 
     private static func runSteps(_ steps: [CompressOptions.Step], index: Int, archive: String, cwd: String,

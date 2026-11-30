@@ -224,6 +224,32 @@ do {
     expect(RarRunner.list(ench, password: "yanlis").isWrongPassword, true, "encryptedHeadersWrongPwDetected")
 }
 
+// MARK: - Görev 5: tar.gz/xz/bz2 — kaynaklar iş bitmeden silinmesin, geçici tar hedefte
+
+for fmt in [ArchiveFormat.tgz, .txz, .tbz2] {
+    let d = tmpDir()
+    let src = d + "/kaynak"
+    write(src + "/a.txt", "a")
+    var o = CompressOptions(archivePath: d + "/x." + fmt.ext); o.format = fmt; o.deleteAfter = true
+    let steps = o.buildSteps(items: [src])
+    expect(steps.flatMap(\.args).contains("-sdel"), false, "tgzNoSdel \(fmt.ext)")
+    let tmpTar = steps[0].args.last { $0.hasSuffix(".tar") } ?? ""
+    expect((tmpTar as NSString).deletingLastPathComponent, d, "tgzTempTarBesideArchive \(fmt.ext)")
+    expect(o.sourcesToRemoveAfterSuccess(items: [src]), [src], "tgzRemovalList \(fmt.ext)")
+    // 1. adım çalışır, 2. adım çalışmaz (iptal/başarısızlık benzetimi)
+    expect(runJobSync([(steps[0].tool, steps[0].args)], cwd: d).ok, true, "tgz step1 ok \(fmt.ext)")
+    expect(FileManager.default.fileExists(atPath: src + "/a.txt"), true, "tgzKeepsSourcesUntilSuccess \(fmt.ext)")
+    steps.forEach { $0.cleanup?() }
+    expect(FileManager.default.fileExists(atPath: tmpTar), false, "tgz cleanup removes temp tar \(fmt.ext)")
+}
+do {
+    var o = CompressOptions(archivePath: tmpDir() + "/x.zip"); o.format = .zip; o.deleteAfter = true
+    expect(o.sourcesToRemoveAfterSuccess(items: ["/a"]), [], "zipUsesSdelInstead")
+    expect(o.buildSteps(items: ["/a"]).flatMap(\.args).contains("-sdel"), true, "zip keeps -sdel")
+    o.format = .tgz; o.deleteAfter = false
+    expect(o.sourcesToRemoveAfterSuccess(items: ["/a"]), [], "tgz without deleteAfter")
+}
+
 // MARK: - Sonuç
 
 if failures > 0 {
