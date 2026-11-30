@@ -271,10 +271,23 @@ enum Ops {
         }
         let cwd = (o.archivePath as NSString).deletingLastPathComponent
         let steps = o.buildSteps(items: items)
-        let removeAfter = o.sourcesToRemoveAfterSuccess(items: items)
-        runSteps(steps, index: 0, archive: o.archivePath, cwd: cwd, host: host) { ok, path in
-            if ok, !removeAfter.isEmpty { trashSources(removeAfter) }
-            completion(ok, path)
+        runSteps(steps, index: 0, archive: o.archivePath, cwd: cwd, host: host) { ok, path, warnings in
+            guard ok else { completion(false, path); return }
+            // tar.gz/xz/bz2'de "kaynakları sil": iş tamamen bitince, güvenliyse Çöp'e taşı
+            let remove = o.sourcesToRemoveAfterSuccess(items: items, hadWarnings: !warnings.isEmpty)
+            var keptNote: String? = nil
+            if o.removesSourcesAfterSuccess, remove.isEmpty {
+                keptNote = o.archiveIsInsideSource(items: items)
+                    ? L("Arşiv kaynak klasörün içinde olduğu için kaynak dosyalar silinmedi.")
+                    : L("Bazı dosyalar arşive girmediği için kaynak dosyalar silinmedi.")
+            }
+            // Okunamayan / atlanan dosyalar (kod 1): arşiv oluştu ama eksik olabilir, sessiz geçme
+            if !warnings.isEmpty || keptNote != nil {
+                let text = (warnings + [keptNote].compactMap { $0 }).joined(separator: "\n\n")
+                Dialogs.info(L(warnings.isEmpty ? "Sıkıştırma tamamlandı" : "Sıkıştırma uyarılarla tamamlandı"), text)
+            }
+            if !remove.isEmpty { trashSources(remove) }
+            completion(true, path)
         }
     }
 
@@ -291,26 +304,20 @@ enum Ops {
     }
 
     private static func runSteps(_ steps: [CompressOptions.Step], index: Int, archive: String, cwd: String,
-                                 host: NSWindow?, warnings: [String] = [], completion: @escaping (Bool, String) -> Void) {
-        guard index < steps.count else {
-            // Okunamayan / atlanan dosyalar (kod 1): arşiv oluştu ama eksik olabilir, sessiz geçme
-            if !warnings.isEmpty {
-                Dialogs.info(L("Sıkıştırma uyarılarla tamamlandı"), warnings.joined(separator: "\n"))
-            }
-            completion(true, archive); return
-        }
+                                 host: NSWindow?, warnings: [String] = [], completion: @escaping (Bool, String, [String]) -> Void) {
+        guard index < steps.count else { completion(true, archive, warnings); return }
         let step = steps[index]
         let suffix = steps.count > 1 ? " (\(index + 1)/\(steps.count))" : ""
         runJob(title: "\(L(step.title)): \(name(archive))\(suffix)", tool: step.tool, args: step.args, cwd: cwd, host: host, totalFiles: nil) { r in
             step.cleanup?()
             if r.cancelled {
                 steps[(index + 1)...].forEach { $0.cleanup?() }
-                completion(false, archive); return
+                completion(false, archive, warnings); return
             }
             if !r.ok {
                 steps[(index + 1)...].forEach { $0.cleanup?() }
                 Dialogs.error(L("Sıkıştırma başarısız"), r.errorSummary, details: r.output)
-                completion(false, archive)
+                completion(false, archive, warnings)
                 return
             }
             let more = r.hasWarnings ? warnings + [r.errorSummary] : warnings

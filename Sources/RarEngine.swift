@@ -76,12 +76,18 @@ struct RarResult {
             let line = raw.replacingOccurrences(of: "\u{8}", with: "").trimmingCharacters(in: .whitespaces)
             // rar: "Incorrect password for …", "The specified password is incorrect."
             if line.hasPrefix("Incorrect password") || line.hasPrefix("The specified password is incorrect") { return true }
-            // 7zz: "  0%    ERROR: Wrong password : ad", "ERROR: a.7z : Cannot open encrypted archive. Wrong password?"
+            // 7zz -bsp1 ile iki satır: "ERROR: a.7z" + "Cannot open encrypted archive. Wrong password?"
+            if line == "Cannot open encrypted archive. Wrong password?" { return true }
+            // 7zz: "  0%    ERROR: Wrong password : ad", "ERROR: a.7z : Cannot open encrypted archive. Wrong password?",
+            // "ERROR: Data Error in encrypted file. Wrong password? : ad" (7z), "ERROR: CRC Failed in encrypted file. Wrong password? : ad" (ZipCrypto)
             guard let r = line.range(of: "ERROR:") else { continue }
             let before = line[..<r.lowerBound].trimmingCharacters(in: .whitespaces)
             guard before.isEmpty || before.range(of: #"^\d{1,3}%$"#, options: .regularExpression) != nil else { continue }
             let after = line[r.upperBound...].trimmingCharacters(in: .whitespaces)
-            if after.hasPrefix("Wrong password : ") || after.hasSuffix("Cannot open encrypted archive. Wrong password?") { return true }
+            if after.hasPrefix("Wrong password : ")
+                || after.hasPrefix("Data Error in encrypted file. Wrong password?")
+                || after.hasPrefix("CRC Failed in encrypted file. Wrong password?")
+                || after.hasSuffix("Cannot open encrypted archive. Wrong password?") { return true }
         }
         return false
     }
@@ -206,7 +212,48 @@ enum RarRunner {
 
     /// Birbirine borulanmış aşamaları eşzamanlı çalıştırır; son aşamanın çıktısı ve çıkış kodu döner.
     static func runStages(_ stages: [Stage], cwd: String? = nil) -> RarResult {
-        var processes: [Process] = []
+        guard !stages.isEmpty else { return RarResult(code: -1, output: "") }
+        let pipe = Pipe()
+        let errors = StderrCollector()
+        let processes: [Process]
+        do { processes = try launch(stages, cwd: cwd, output: pipe, errors: errors) } catch {
+            return RarResult(code: -1, output: LF("Çalıştırılamadı: %@", error.localizedDescription))
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        reap(processes)
+        let status = pipelineStatus(processes.map { ($0.terminationStatus, $0.terminationReason == .uncaughtSignal) })
+        return RarResult(code: status, output: String(decoding: data, as: UTF8.self) + errors.text())
+    }
+
+    /// Boru hattındaki önceki aşamaların stderr'ini eşzamanlı toplar (tampon dolup aşama tıkanmasın).
+    /// Dış katman (gzip/xz) bozuksa asıl hata buradadır; iç tar aşaması "Everything is Ok" der.
+    final class StderrCollector {
+        private var data = Data()
+        private let lock = NSLock()
+        private let group = DispatchGroup()
+        func collect(_ pipe: Pipe) {
+            group.enter()
+            DispatchQueue.global(qos: .utility).async {
+                let d = pipe.fileHandleForReading.readDataToEndOfFile()
+                self.lock.lock(); self.data.append(d); self.lock.unlock()
+                self.group.leave()
+            }
+        }
+        /// Süreçler bittikten sonra çağrılır; boş değilse başına satır sonu eklenmiş metin
+        func text() -> String {
+            group.wait()
+            lock.lock(); defer { lock.unlock() }
+            let s = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return s.isEmpty ? "" : "\n" + s + "\n"
+        }
+    }
+
+    /// Aşamaları borulayıp sırayla başlatır. Ara borunun okuma ucu, okuyacak aşama başladıktan sonra bu süreçte
+    /// kapatılır: aksi halde son aşama erken çıkınca (iptal, bozuk iç veri, dolu disk) önceki aşama dolu boruya
+    /// yazarken sonsuza dek bekler, SIGPIPE hiç gelmez.
+    static func launch(_ stages: [Stage], cwd: String?, output: Pipe, errors: StderrCollector,
+                       configureLast: ((Process) -> Void)? = nil) throws -> [Process] {
+        var procs: [Process] = []
         var prevOut: Pipe? = nil
         for (i, st) in stages.enumerated() {
             let p = makeProcess(st.tool, st.args, cwd: cwd)
@@ -214,24 +261,34 @@ enum RarRunner {
             if i < stages.count - 1 {
                 let out = Pipe()
                 p.standardOutput = out
-                p.standardError = FileHandle.nullDevice
+                let err = Pipe()
+                p.standardError = err
+                errors.collect(err)
                 prevOut = out
+            } else {
+                p.standardOutput = output
+                p.standardError = output
+                configureLast?(p)
             }
-            processes.append(p)
-        }
-        guard let last = processes.last else { return RarResult(code: -1, output: "") }
-        let pipe = Pipe()
-        last.standardOutput = pipe
-        last.standardError = pipe
-        for p in processes {
             do { try p.run() } catch {
-                return RarResult(code: -1, output: LF("Çalıştırılamadı: %@", error.localizedDescription))
+                procs.forEach { $0.terminate() }
+                reap(procs)
+                throw error
             }
+            // Bu aşamanın okuduğu ara boru: çocuk kendi kopyasını aldı, bu süreçteki uç kapatılır
+            if i > 0, let consumed = p.standardInput as? FileHandle { try? consumed.close() }
+            procs.append(p)
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        processes.forEach { $0.waitUntilExit() }
-        let status = pipelineStatus(processes.map { ($0.terminationStatus, $0.terminationReason == .uncaughtSignal) })
-        return RarResult(code: status, output: String(decoding: data, as: UTF8.self))
+        return procs
+    }
+
+    /// Süreçlerin bitmesini bekler; `grace` saniye içinde bitmeyeni SIGKILL ile durdurur.
+    /// 7zz SIGTERM'i yakalayıp yazmaya devam edebildiğinden yalnız terminate() yetmeyebilir.
+    static func reap(_ procs: [Process], grace: TimeInterval = 5) {
+        let deadline = Date().addingTimeInterval(grace)
+        while procs.contains(where: { $0.isRunning }), Date() < deadline { usleep(20_000) }
+        for p in procs where p.isRunning { kill(p.processIdentifier, SIGKILL) }
+        procs.forEach { $0.waitUntilExit() }
     }
 
     /// Boru hattının sonucu: son aşama hata (≥2) verdiyse onun kodu; yoksa sinyalle durdurulmamış
@@ -382,53 +439,45 @@ final class RarJob {
     func start(stages: [Stage], cwd: String? = nil, completion: @escaping (RarResult) -> Void) {
         guard let lastStage = stages.last else { return }
         monitoredTool = lastStage.tool
-        var procs: [Process] = []
-        var prevOut: Pipe? = nil
-        for (i, st) in stages.enumerated() {
-            let p = RarRunner.makeProcess(st.tool, st.args, cwd: cwd)
-            if let prev = prevOut { p.standardInput = prev.fileHandleForReading }
-            if i < stages.count - 1 {
-                let out = Pipe()
-                p.standardOutput = out
-                p.standardError = FileHandle.nullDevice
-                prevOut = out
-            }
-            procs.append(p)
-        }
-        let last = procs[procs.count - 1]
         let pipe = Pipe()
-        last.standardOutput = pipe
-        last.standardError = pipe
+        let errors = RarRunner.StderrCollector()
         let handle = pipe.fileHandleForReading
         handle.readabilityHandler = { [weak self] h in
             let d = h.availableData
             guard !d.isEmpty, let self else { return }
             self.queue.async { self.consume(d) }
         }
-        last.terminationHandler = { [weak self] proc in
-            handle.readabilityHandler = nil
-            let rest = handle.readDataToEndOfFile()
-            guard let self else { return }
-            self.queue.async {
-                self.consume(rest)
-                self.flushPartial()
-                for p in self.processes where p !== proc && p.isRunning { p.terminate() }
-                // Çalışan süreçte terminationStatus okumak çöker; önce hepsinin bitmesini bekle
-                self.processes.forEach { $0.waitUntilExit() }
-                let status = RarRunner.pipelineStatus(self.processes.map { ($0.terminationStatus, $0.terminationReason == .uncaughtSignal) })
-                let result = RarResult(code: status, output: self.output, cancelled: self.cancelled)
-                DispatchQueue.main.async { completion(result) }
+        let finished = DispatchSemaphore(value: 0)   // terminationHandler, processes atanmadan çalışmasın
+        let procs: [Process]
+        do {
+            procs = try RarRunner.launch(stages, cwd: cwd, output: pipe, errors: errors) { [weak self] lastProc in
+                lastProc.terminationHandler = { _ in
+                    handle.readabilityHandler = nil
+                    let rest = handle.readDataToEndOfFile()
+                    finished.wait()
+                    guard let self else { return }
+                    self.queue.async {
+                        self.consume(rest)
+                        self.flushPartial()
+                        // Önceki aşamalar kendiliğinden biter (veriyi bitirir ya da SIGPIPE alır); bitmeyen durdurulur.
+                        // Çalışan süreçte terminationStatus okumak çöker; bu yüzden önce hepsi beklenir.
+                        RarRunner.reap(self.processes)
+                        let status = RarRunner.pipelineStatus(self.processes.map { ($0.terminationStatus, $0.terminationReason == .uncaughtSignal) })
+                        let result = RarResult(code: status, output: self.output + errors.text(), cancelled: self.cancelled)
+                        DispatchQueue.main.async { completion(result) }
+                    }
+                }
             }
+        } catch {
+            handle.readabilityHandler = nil
+            finished.signal()
+            DispatchQueue.main.async {
+                completion(RarResult(code: -1, output: LF("Çalıştırılamadı: %@", error.localizedDescription)))
+            }
+            return
         }
         processes = procs
-        for p in procs {
-            do { try p.run() } catch {
-                DispatchQueue.main.async {
-                    completion(RarResult(code: -1, output: LF("Çalıştırılamadı: %@", error.localizedDescription)))
-                }
-                return
-            }
-        }
+        finished.signal()
     }
 
     func cancel() {

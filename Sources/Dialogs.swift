@@ -544,9 +544,19 @@ struct CompressOptions {
 
     /// Sıkıştırma tamamen başarıyla bittikten sonra Çöp'e taşınacak kaynaklar
     /// (tar.gz/xz/bz2'de "kaynakları sil": iki adımlı olduğundan 7zz'nin -sdel'i kullanılmaz)
-    func sourcesToRemoveAfterSuccess(items: [String]) -> [String] {
-        guard deleteAfter, format == .tgz || format == .txz || format == .tbz2 else { return [] }
+    /// Atlanan dosya olduysa (uyarı) ya da arşiv kaynak klasörlerden birinin içindeyse hiçbir şey silinmez:
+    /// ilkinde arşive girmeyen dosya, ikincisinde arşivin kendisi Çöp'e giderdi.
+    /// tar.gz/xz/bz2'de "kaynakları sil": iki adımlı olduğundan 7zz'nin -sdel'i yerine iş sonunda Çöp'e taşınır
+    var removesSourcesAfterSuccess: Bool { deleteAfter && (format == .tgz || format == .txz || format == .tbz2) }
+
+    func sourcesToRemoveAfterSuccess(items: [String], hadWarnings: Bool) -> [String] {
+        guard removesSourcesAfterSuccess else { return [] }
+        if hadWarnings || archiveIsInsideSource(items: items) { return [] }
         return items
+    }
+
+    func archiveIsInsideSource(items: [String]) -> Bool {
+        items.contains { archivePath.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }
     }
 
     /// Ayarlardaki varsayılanlarla seçenek nesnesi

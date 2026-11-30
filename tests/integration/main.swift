@@ -70,6 +70,41 @@ func runJobSync(_ stages: [Stage], cwd: String? = nil) -> RarResult {
     return result!
 }
 
+/// RarJob'ı zaman sınırıyla çalıştırır; cancelAfter verilirse o kadar sonra iptal eder. Süre dolarsa nil (asılı kaldı).
+func runJobTimed(_ stages: [Stage], cancelAfter: TimeInterval? = nil, timeout: TimeInterval = 20) -> RarResult? {
+    var result: RarResult?
+    let job = RarJob()
+    let start = Date()
+    var cancelled = false
+    job.start(stages: stages) { result = $0 }
+    while result == nil, Date().timeIntervalSince(start) < timeout {
+        if let c = cancelAfter, !cancelled, Date().timeIntervalSince(start) >= c { job.cancel(); cancelled = true }
+        RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
+    }
+    if result == nil { job.cancel() }
+    return result
+}
+
+/// Eşzamanlı RarRunner.runStages'i arka planda zaman sınırıyla çalıştırır; süre dolarsa nil
+func runStagesTimed(_ stages: [Stage], timeout: TimeInterval = 20) -> RarResult? {
+    var result: RarResult?
+    let done = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async { result = RarRunner.runStages(stages); done.signal() }
+    return done.wait(timeout: .now() + timeout) == .success ? result : nil
+}
+
+func randomFile(_ path: String, mb: Int) {
+    let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/dd")
+    p.arguments = ["if=/dev/urandom", "of=" + path, "bs=1m", "count=\(mb)"]
+    p.standardError = FileHandle.nullDevice
+    try! p.run(); p.waitUntilExit()
+}
+
+func shell(_ cmd: String) {
+    let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh"); p.arguments = ["-c", cmd]
+    try! p.run(); p.waitUntilExit()
+}
+
 // MARK: - Görev 1: şifresiz arşive ekleme / silme
 
 for ext in ["zip", "7z"] {
@@ -235,7 +270,7 @@ for fmt in [ArchiveFormat.tgz, .txz, .tbz2] {
     expect(steps.flatMap(\.args).contains("-sdel"), false, "tgzNoSdel \(fmt.ext)")
     let tmpTar = steps[0].args.last { $0.hasSuffix(".tar") } ?? ""
     expect((tmpTar as NSString).deletingLastPathComponent, d, "tgzTempTarBesideArchive \(fmt.ext)")
-    expect(o.sourcesToRemoveAfterSuccess(items: [src]), [src], "tgzRemovalList \(fmt.ext)")
+    expect(o.sourcesToRemoveAfterSuccess(items: [src], hadWarnings: false), [src], "tgzRemovalList \(fmt.ext)")
     // 1. adım çalışır, 2. adım çalışmaz (iptal/başarısızlık benzetimi)
     expect(runJobSync([(steps[0].tool, steps[0].args)], cwd: d).ok, true, "tgz step1 ok \(fmt.ext)")
     expect(FileManager.default.fileExists(atPath: src + "/a.txt"), true, "tgzKeepsSourcesUntilSuccess \(fmt.ext)")
@@ -244,10 +279,10 @@ for fmt in [ArchiveFormat.tgz, .txz, .tbz2] {
 }
 do {
     var o = CompressOptions(archivePath: tmpDir() + "/x.zip"); o.format = .zip; o.deleteAfter = true
-    expect(o.sourcesToRemoveAfterSuccess(items: ["/a"]), [], "zipUsesSdelInstead")
+    expect(o.sourcesToRemoveAfterSuccess(items: ["/a"], hadWarnings: false), [], "zipUsesSdelInstead")
     expect(o.buildSteps(items: ["/a"]).flatMap(\.args).contains("-sdel"), true, "zip keeps -sdel")
     o.format = .tgz; o.deleteAfter = false
-    expect(o.sourcesToRemoveAfterSuccess(items: ["/a"]), [], "tgz without deleteAfter")
+    expect(o.sourcesToRemoveAfterSuccess(items: ["/a"], hadWarnings: false), [], "tgz without deleteAfter")
 }
 
 // MARK: - Görev 6: sıkıştırmada okunamayan dosya uyarısı
@@ -292,6 +327,77 @@ do {
     let fresh = d + "/bos/rar"
     expect((try? RarTools.install(from: bad, into: fresh)) == nil, true, "installBadIntoEmpty throws")
     expect(FileManager.default.fileExists(atPath: fresh), false, "installBadIntoEmpty leaves nothing")
+}
+
+// MARK: - Son inceleme düzeltmeleri
+
+// C1: tar.gz çıkartmasında İptal asılı kalmasın; iç aşama erken çıkınca iş bitsin
+do {
+    let d = tmpDir()
+    try! FileManager.default.createDirectory(atPath: d + "/big", withIntermediateDirectories: true)
+    randomFile(d + "/seed.bin", mb: 40)
+    shell("cd '\(d)/big' && /usr/bin/split -a 5 -b 2k ../seed.bin p_ && cd .. && /usr/bin/tar -czf big.tar.gz big")
+    let info = listInfo(d + "/big.tar.gz")
+    let r = runJobTimed(Ops.extractStages(info: info, names: nil, dest: tmpDir(), password: nil, mode: .rename), cancelAfter: 0.3, timeout: 3.5)  // reap()'in 5 sn'lik SIGKILL yedeğinden kısa
+    expect(r != nil, true, "cancelTgzExtractCompletes")
+    expect(r?.cancelled, true, "cancelTgzExtractCompletes: cancelled")
+
+    randomFile(d + "/raw.bin", mb: 3)
+    shell("cd '\(d)' && /usr/bin/gzip -c raw.bin > nottar.tar.gz")
+    var fake = ArchiveInfo(path: d + "/nottar.tar.gz", kind: .other, details: "", entries: [])
+    fake.entries = [ArchiveEntry(name: "x", isDirectory: false)]
+    let t = runJobTimed(Ops.testStages(info: fake, password: nil), timeout: 4)
+    expect(t != nil, true, "innerStageEarlyExitCompletes")
+    let l = runStagesTimed(RarRunner.listStages(d + "/nottar.tar.gz", password: nil), timeout: 4)
+    expect(l != nil, true, "syncListNonTarCompletes")
+}
+
+// Kendi bulgum: dış katman bozukken hata ayrıntısı "Everything is Ok" demesin
+do {
+    let d = tmpDir()
+    randomFile(d + "/a.bin", mb: 1)
+    shell("cd '\(d)' && /usr/bin/tar -czf good.tar.gz a.bin")
+    var data = try! Data(contentsOf: URL(fileURLWithPath: d + "/good.tar.gz"))
+    data[data.count / 2] ^= 0xFF
+    try! data.write(to: URL(fileURLWithPath: d + "/bad.tar.gz"))
+    let r = runJobTimed(Ops.testStages(info: listInfo(d + "/bad.tar.gz"), password: nil))
+    expect(r?.ok, false, "badOuterLayer: fails")
+    expect(r?.errorSummary.contains("CRC Failed") ?? false, true, "badOuterLayerSummaryNamesError")
+    expect(r?.errorSummary.contains("Everything is Ok") ?? true, false, "badOuterLayerSummaryNotOk")
+    let s = runStagesTimed(Ops.testStages(info: listInfo(d + "/bad.tar.gz"), password: nil))
+    expect(s?.errorSummary.contains("CRC Failed") ?? false, true, "badOuterLayerSummary sync")
+}
+
+// I1/I2: 7z (başlıklar açık ve şifreli) ve ZipCrypto'da yanlış şifre tanınsın
+do {
+    let d = tmpDir()
+    randomFile(d + "/f1.bin", mb: 1); write(d + "/f2.txt", "iki")
+    for (name, extra) in [("p.7z", ["-ms=off"]), ("ps.7z", ["-ms=on"]), ("ph.7z", ["-mhe=on"]), ("zc.zip", ["-mem=ZipCrypto"]), ("aes.zip", ["-mem=AES256"])] {
+        make7z(["a", "-y", "-psecret"] + extra + [d + "/" + name, "f1.bin", "f2.txt"], cwd: d)
+        let info = listInfo(d + "/" + name, pw: "secret")
+        let x = runJobTimed(Ops.extractStages(info: info, names: nil, dest: tmpDir(), password: "yanlis", mode: .rename))
+        expect(x?.wrongPassword, true, "wrongPw extract \(name)")
+        let t = runJobTimed(Ops.testStages(info: info, password: "yanlis"))
+        expect(t?.wrongPassword, true, "wrongPw test \(name)")
+        let ok = runJobTimed(Ops.testStages(info: info, password: "secret"))
+        expect(ok?.ok, true, "rightPw test \(name)")
+        expect(ok?.wrongPassword, false, "rightPw not flagged \(name)")
+    }
+}
+expect(RarResult.isWrongPassword(code: 2, output: "ERROR: Data Error in encrypted file. Wrong password? : src/f1.bin"), true, "7z data error encrypted")
+expect(RarResult.isWrongPassword(code: 2, output: "ERROR: CRC Failed in encrypted file. Wrong password? : a.txt"), true, "zipcrypto crc encrypted")
+expect(RarResult.isWrongPassword(code: 2, output: "ERROR: /x/ph.7z\nCannot open encrypted archive. Wrong password?"), true, "7z mhe two-line form")
+expect(RarResult.isWrongPassword(code: 0, output: "- Cannot open encrypted archive. Wrong password?.txt"), false, "two-line form not matched in a file name")
+
+// I3/I4: tar.gz + "kaynakları sil" — atlanan dosya varsa ya da arşiv kaynağın içindeyse kaynaklar silinmesin
+do {
+    var o = CompressOptions(archivePath: "/k/x.tar.gz"); o.format = .tgz; o.deleteAfter = true
+    expect(o.sourcesToRemoveAfterSuccess(items: ["/k/a", "/k/b"], hadWarnings: false), ["/k/a", "/k/b"], "trash: normal")
+    expect(o.sourcesToRemoveAfterSuccess(items: ["/k/a"], hadWarnings: true), [], "trashSkippedWhenWarnings")
+    o.archivePath = "/k/a/x.tar.gz"
+    expect(o.sourcesToRemoveAfterSuccess(items: ["/k/a", "/k/b"], hadWarnings: false), [], "trashSkippedWhenArchiveInsideSource")
+    o.archivePath = "/k/ab.tar.gz"
+    expect(o.sourcesToRemoveAfterSuccess(items: ["/k/a"], hadWarnings: false), ["/k/a"], "trash: sibling prefix is not inside")
 }
 
 // MARK: - Sonuç
