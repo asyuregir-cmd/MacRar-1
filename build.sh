@@ -8,7 +8,8 @@
 set -e
 cd "$(dirname "$0")"
 PROJ="$PWD"
-BUILD="$PROJ/build"
+# Desktop/Documents iCloud ile eşitleniyorsa öznitelikler codesign'ı bozar; MACRAR_BUILD_DIR ile dışarıda derlenebilir
+BUILD="${MACRAR_BUILD_DIR:-$PROJ/build}"
 VARIANT="github"
 [[ "$1" == appstore* ]] && VARIANT="appstore"
 
