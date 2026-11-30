@@ -1,3 +1,15 @@
+## MacRAR 1.4.4.1 (yerel düzeltmeler)
+
+**Düzeltmeler**
+- Şifresiz ZIP/7z arşivine dosya ekleme ve arşivden silme çalışmıyordu ("Break signaled"); düzeldi.
+- tar.gz/xz/bz2 + "kaynak dosyaları sil": kaynaklar artık yalnız iş başarıyla bitince Çöp'e taşınıyor. Önceden iptal ya da hata durumunda hem kaynaklar hem arşiv kayboluyordu.
+- Bozuk tar.gz/xz/bz2 testte "başarılı" görünüyor ve hatasız çıkartılıyordu; artık hata veriyor.
+- Adında `?` veya `*` olan dosya seçilince benzer adlı başka dosyalar da siliniyor/çıkartılıyordu; artık yalnız seçilen işleniyor (RAR aracıyla yapılan işlemler hariç).
+- Adında "Wrong password" geçen dosya içeren arşiv açılmıyor, sonsuz şifre sorusuna giriyordu; düzeldi.
+- Sıkıştırmada okunamayan dosyalar sessizce atlanıyordu; artık uyarı gösteriliyor.
+- RAR aracı yeniden kurulurken, yenisi çalışmazsa eski kurulum artık korunuyor.
+- tar.gz/xz/bz2 için geçici tar sistem diski yerine arşivin klasöründe oluşturuluyor.
+
 ## MacRAR 1.4.4
 
 **Fixes**
