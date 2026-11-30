@@ -266,6 +266,34 @@ do {
     expect(RarResult(code: 0, output: "").hasWarnings, false, "noWarningsOnCleanRun")
 }
 
+// MARK: - Görev 7: RAR aracı yeniden kurulumu eskisini korusun (yalnız build/itest altında)
+
+do {
+    let d = tmpDir()
+    func fakeRar(_ dir: String, _ body: String) -> URL {
+        write(dir + "/rar", "#!/bin/sh\n" + body + "\n")
+        chmod(dir + "/rar", 0o755)
+        return URL(fileURLWithPath: dir + "/rar")
+    }
+    let good = fakeRar(d + "/good", "echo 'RAR 7.00   Copyright (c) 1993-2026 Alexander Roshal'")
+    let bad = fakeRar(d + "/bad", "exit 1")
+    let inst = d + "/kurulum/rar"
+    expect(RarTools.version(at: good), "RAR 7.00", "versionAt good")
+    expect(RarTools.version(at: bad), nil, "versionAt bad")
+    expect((try? RarTools.install(from: good, into: inst)) != nil, true, "installGood")
+    expect(RarTools.version(at: URL(fileURLWithPath: inst + "/rar")), "RAR 7.00", "installGood: works")
+    expect((try? RarTools.install(from: bad, into: inst)) == nil, true, "installBadThrows")
+    expect(RarTools.version(at: URL(fileURLWithPath: inst + "/rar")), "RAR 7.00", "installBadKeepsOld")
+    expect(FileManager.default.fileExists(atPath: inst + ".yeni"), false, "installBadCleansTemp")
+    let good2 = fakeRar(d + "/good2", "echo 'RAR 7.10   Copyright (c) 1993-2026 Alexander Roshal'")
+    expect((try? RarTools.install(from: good2, into: inst)) != nil, true, "installGoodOverExisting")
+    expect(RarTools.version(at: URL(fileURLWithPath: inst + "/rar")), "RAR 7.10", "installGoodOverExisting: replaced")
+    expect(FileManager.default.fileExists(atPath: inst + ".yeni"), false, "installGoodOverExisting: no temp left")
+    let fresh = d + "/bos/rar"
+    expect((try? RarTools.install(from: bad, into: fresh)) == nil, true, "installBadIntoEmpty throws")
+    expect(FileManager.default.fileExists(atPath: fresh), false, "installBadIntoEmpty leaves nothing")
+}
+
 // MARK: - Sonuç
 
 if failures > 0 {

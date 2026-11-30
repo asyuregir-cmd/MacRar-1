@@ -47,6 +47,11 @@ enum RarTools {
     /// "RAR 7.23" gibi; çalışmazsa nil
     static var version: String? {
         guard let url = rarURL else { return nil }
+        return version(at: url)
+    }
+
+    /// Verilen rar programını çalıştırıp sürümünü okur; çalışmazsa nil
+    static func version(at url: URL) -> String? {
         let p = Process()
         p.executableURL = url
         p.arguments = []
@@ -121,7 +126,7 @@ enum RarTools {
         var errorDescription: String? { message }
     }
 
-    static func install(from url: URL) throws {
+    static func install(from url: URL, into installDir: String = RarTools.installDir) throws {
         let fm = FileManager.default
         var sourceDir: String?
         var tmp: String?
@@ -146,27 +151,34 @@ enum RarTools {
         guard let src = sourceDir else {
             throw InstallError(message: L("Seçilen yerde “rar” programı bulunamadı. RARLAB'dan indirdiğiniz “RAR for macOS” dosyasını seçin."))
         }
-        try? fm.removeItem(atPath: installDir)
-        try fm.createDirectory(atPath: installDir, withIntermediateDirectories: true)
+        // Önce yan klasöre kur ve dene; çalışan eski kurulum ancak yenisi doğrulanınca değiştirilir
+        let staging = installDir + ".yeni"
+        try? fm.removeItem(atPath: staging)
+        defer { try? fm.removeItem(atPath: staging) }
+        try fm.createDirectory(atPath: staging, withIntermediateDirectories: true)
         for name in ["rar", "default.sfx", "rarfiles.lst", "license.txt", "rar.txt", "whatsnew.txt", "acknow.txt", "order.htm"] {
             let s = (src as NSString).appendingPathComponent(name)
-            if fm.fileExists(atPath: s) { try fm.copyItem(atPath: s, toPath: (installDir as NSString).appendingPathComponent(name)) }
+            if fm.fileExists(atPath: s) { try fm.copyItem(atPath: s, toPath: (staging as NSString).appendingPathComponent(name)) }
         }
-        let rar = (installDir as NSString).appendingPathComponent("rar")
+        let rar = (staging as NSString).appendingPathComponent("rar")
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: rar)
-        let sfx = (installDir as NSString).appendingPathComponent("default.sfx")
+        let sfx = (staging as NSString).appendingPathComponent("default.sfx")
         if fm.fileExists(atPath: sfx) { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sfx) }
         // Kullanıcının kendi seçtiği araç: indirme karantinasını kaldır
         let x = Process()
         x.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
-        x.arguments = ["-dr", "com.apple.quarantine", installDir]
+        x.arguments = ["-dr", "com.apple.quarantine", staging]
         x.standardOutput = FileHandle.nullDevice; x.standardError = FileHandle.nullDevice
         try? x.run(); x.waitUntilExit()
-        UserDefaults.standard.removeObject(forKey: "RarPath")
-        guard version != nil else {
-            try? fm.removeItem(atPath: installDir)
+        guard version(at: URL(fileURLWithPath: rar)) != nil else {
             throw InstallError(message: L("RAR aracı bu Mac'te çalışmadı. Mac'inize uygun sürümü (Apple Silicon için ARM, Intel için x64) indirdiğinizden emin olun."))
         }
+        if fm.fileExists(atPath: installDir) {
+            _ = try fm.replaceItemAt(URL(fileURLWithPath: installDir), withItemAt: URL(fileURLWithPath: staging))
+        } else {
+            try fm.moveItem(atPath: staging, toPath: installDir)
+        }
+        UserDefaults.standard.removeObject(forKey: "RarPath")
     }
 
     private static func findRarDir(in dir: String) -> String? {
