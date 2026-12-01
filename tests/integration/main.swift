@@ -515,6 +515,82 @@ do {
     expect(LegacyZipNames.restore("plain.txt"), "plain.txt", "restorePlain")
 }
 
+// Task 3: geçici klasörden hedefe — ad çevirme, kipler, karantina
+/// Uygulamanın yolu: 7zz geçici klasöre çıkartır, finishLegacyExtract adları çevirip hedefe taşır
+@discardableResult
+func legacyExtract(_ info: ArchiveInfo, names: [String]? = nil, dest: String, password: String? = nil,
+                   mode: Ops.OverwriteArg = .rename, quarantine: Data? = nil) -> (ok: Bool, moved: [String], staging: String) {
+    let staging = CompressOptions.temporaryDirectory(near: dest)
+    let started = Date()
+    let r = runJobSync(Ops.extractStages(info: info, names: names, dest: staging, password: password, mode: .overwrite))
+    let moved = Ops.finishLegacyExtract(staging: staging, dest: dest, mode: mode, quarantine: quarantine, started: started)
+    return (r.ok, moved, staging)
+}
+func nfcContents(_ path: String) -> [String] { dirContents(path).map { $0.precomposedStringWithCanonicalMapping }.sorted() }
+
+do {
+    let win = listInfo(fx + "/win.zip")
+    let d1 = tmpDir()
+    let all = legacyExtract(win, dest: d1)
+    expect(all.ok, true, "legacyExtractAll ok")
+    expect(nfcContents(d1), ["Resmi Yazılar", "Şube", "ascii.txt", "Öğrenci Listesi Şubat.xlsx"].sorted(), "legacyExtractAll")
+    expect(nfcContents(d1 + "/Resmi Yazılar"), ["İzin Dilekçesi.docx"], "legacyExtractAll: nested")
+    expect(FileManager.default.fileExists(atPath: all.staging), false, "stagingRemoved")
+    expect(Set(all.moved.map { $0.precomposedStringWithCanonicalMapping }), Set(["Resmi Yazılar", "Şube", "ascii.txt", "Öğrenci Listesi Şubat.xlsx"]), "movedTops")
+
+    let resmi = Node.buildTree(win.entries).children.first { $0.name == "Resmi Yazılar" }!
+    let d2 = tmpDir()
+    legacyExtract(win, names: [resmi.path], dest: d2)
+    expect(nfcContents(d2), ["Resmi Yazılar"], "selectLegacyFolder")
+    expect(nfcContents(d2 + "/Resmi Yazılar"), ["İzin Dilekçesi.docx"], "selectLegacyFolder: child")
+
+    // karışık: eski kodlu + sonradan eklenmiş UTF-8 girdi
+    let m = tmpDir()
+    try! FileManager.default.copyItem(atPath: fx + "/win.zip", toPath: m + "/mixed.zip")
+    write(m + "/Yeni Şube.txt", "yeni")
+    make7z(["a", "-y", "-spd", m + "/mixed.zip", "Yeni Şube.txt"], cwd: m)
+    let mixed = listInfo(m + "/mixed.zip")
+    expect(mixed.legacyNames, true, "mixedStillLegacy")
+    let d3 = tmpDir()
+    legacyExtract(mixed, dest: d3)
+    expect(nfcContents(d3), ["Resmi Yazılar", "Yeni Şube.txt", "Şube", "ascii.txt", "Öğrenci Listesi Şubat.xlsx"].sorted(), "mixedArchiveExtract")
+
+    let d4 = tmpDir()
+    legacyExtract(listInfo(fx + "/d64.zip"), dest: d4)
+    expect(nfcContents(d4), ["Büyük Dosya.txt", "Küçük.txt"].sorted(), "d64Extract")
+    let big = (try? FileManager.default.attributesOfItem(atPath: d4 + "/Büyük Dosya.txt"))?[.size] as? Int
+    expect(big, (try? FileManager.default.attributesOfItem(atPath: fx + "/Buyuk.icerik"))?[.size] as? Int, "d64Extract: content size")
+
+    let d5 = tmpDir()
+    let enc = legacyExtract(listInfo(fx + "/enc.zip"), dest: d5, password: "secret")
+    expect(enc.ok, true, "encExtract ok")
+    expect(nfcContents(d5), ["Açık.txt", "Gizli Not.txt"].sorted(), "encExtract")
+
+    let d6 = tmpDir()
+    try! FileManager.default.createDirectory(atPath: d6 + "/Şube", withIntermediateDirectories: true)
+    write(d6 + "/Şube/eski.txt", "eski")
+    let ren = legacyExtract(win, dest: d6, mode: .rename)
+    expect(nfcContents(d6).contains("Şube 2"), true, "modeRename")
+    expect(nfcContents(d6 + "/Şube"), ["eski.txt"], "modeRename: old untouched")
+    expect(ren.moved.map { $0.precomposedStringWithCanonicalMapping }.contains("Şube 2"), true, "modeRename: moved name")
+
+    let d7 = tmpDir()
+    write(d7 + "/ascii.txt", "eski")
+    legacyExtract(win, dest: d7, mode: .skip)
+    expect((try? String(contentsOfFile: d7 + "/ascii.txt", encoding: .utf8)), "eski", "modeSkip")
+
+    let d8 = tmpDir()
+    write(d8 + "/Resmi Yazılar/eski.txt", "eski")
+    legacyExtract(win, dest: d8, mode: .overwrite)
+    expect(nfcContents(d8 + "/Resmi Yazılar"), ["eski.txt", "İzin Dilekçesi.docx"].sorted(), "modeOverwriteMerges")
+
+    let d9 = tmpDir()
+    let q = "0083;00000000;Mail;".data(using: .utf8)!
+    legacyExtract(win, dest: d9, quarantine: q)
+    expect(Quarantine.value(of: d9 + "/Öğrenci Listesi Şubat.xlsx") != nil, true, "legacyQuarantineApplied")
+    expect(Quarantine.value(of: d9 + "/Resmi Yazılar/İzin Dilekçesi.docx") != nil, true, "legacyQuarantineApplied: nested")
+}
+
 // MARK: - Sonuç
 
 if failures > 0 {

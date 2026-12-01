@@ -185,6 +185,82 @@ enum Ops {
         }
     }
 
+    // MARK: Windows ZIP'lerinde Türkçe adlar
+
+    /// 7zz'nin geçici klasöre çıkarttığı Windows ZIP öğelerini tamamlar: adlardaki 7zz bayt karakterlerini
+    /// (U+EF80…U+EFFF) doğru Türkçe adlara çevirir, karantinayı uygular, üst düzey öğeleri kipe göre hedefe
+    /// taşır ve geçici klasörü siler. Dönüş: hedefe taşınan üst düzey öğelerin son adları.
+    static func finishLegacyExtract(staging: String, dest: String, mode: OverwriteArg, quarantine: Data?, started: Date) -> [String] {
+        let fm = FileManager.default
+        defer { try? fm.removeItem(atPath: staging) }
+        restoreNames(in: staging)
+        let tops = rawContents(staging)
+        // Geçici klasördeki her şey bu çıkartmadan; karantina taşımadan önce verilir (birleştirilen klasörlerde de geçerli)
+        if let quarantine { Quarantine.apply(quarantine, dest: staging, tops: tops, since: .distantPast) }
+        try? fm.createDirectory(atPath: dest, withIntermediateDirectories: true)
+        var moved: [String] = []
+        for name in tops {
+            let src = (staging as NSString).appendingPathComponent(name)
+            if let final = place(src, at: (dest as NSString).appendingPathComponent(name), mode: mode) {
+                moved.append((final as NSString).lastPathComponent)
+            }
+        }
+        return moved
+    }
+
+    /// Klasör ağacında, en derinden başlayarak, 7zz bayt karakterli adları doğru adlara çevirir.
+    /// Doğru adlı bir öğe zaten varsa o öğeye dokunulmaz (üzerine yazılmaz).
+    private static func restoreNames(in dir: String) {
+        let fm = FileManager.default
+        for name in rawContents(dir) {
+            let path = (dir as NSString).appendingPathComponent(name)
+            if isDirectoryPath(path), !isSymlink(path) { restoreNames(in: path) }
+            guard LegacyZipNames.hasSevenZipBytes(name) else { continue }
+            let target = (dir as NSString).appendingPathComponent(LegacyZipNames.restore(name))
+            if !entryExists(target) { try? fm.moveItem(atPath: path, toPath: target) }
+        }
+    }
+
+    /// Öğeyi hedefe koyar: hedef yoksa taşır; varsa üzerine yaz (dosya değişir, klasör birleşir),
+    /// yeniden adlandır (" 2" eki) ya da atla. Dönüş: öğenin son yolu, atlandıysa nil.
+    private static func place(_ src: String, at dst: String, mode: OverwriteArg) -> String? {
+        let fm = FileManager.default
+        guard entryExists(dst) else { return (try? fm.moveItem(atPath: src, toPath: dst)) != nil ? dst : nil }
+        switch mode {
+        case .skip:
+            return nil
+        case .rename:
+            let u = uniquePath(dst)
+            return (try? fm.moveItem(atPath: src, toPath: u)) != nil ? u : nil
+        case .overwrite:
+            if isDirectoryPath(src), !isSymlink(src), isDirectoryPath(dst), !isSymlink(dst) {
+                for child in rawContents(src) {
+                    _ = place((src as NSString).appendingPathComponent(child), at: (dst as NSString).appendingPathComponent(child), mode: .overwrite)
+                }
+                return dst
+            }
+            try? fm.removeItem(atPath: dst)
+            return (try? fm.moveItem(atPath: src, toPath: dst)) != nil ? dst : nil
+        }
+    }
+
+    /// readdir ile klasör içeriği ("._" dosyaları dahil; FileManager bunları gizler)
+    private static func rawContents(_ path: String) -> [String] {
+        guard let d = opendir(path) else { return [] }
+        defer { closedir(d) }
+        var out: [String] = []
+        while let e = readdir(d) {
+            let name = withUnsafePointer(to: e.pointee.d_name) { $0.withMemoryRebound(to: CChar.self, capacity: 1024) { String(cString: $0) } }
+            if name != ".", name != ".." { out.append(name) }
+        }
+        return out
+    }
+
+    private static func isSymlink(_ path: String) -> Bool {
+        var st = stat()
+        return lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK
+    }
+
     // MARK: Test
 
     static func test(info: ArchiveInfo, password: String?, host: NSWindow?, completion: @escaping (Bool, String?) -> Void) {
