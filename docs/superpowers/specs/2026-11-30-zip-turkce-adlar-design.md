@@ -119,3 +119,22 @@ Kullanıcı A'yı seçti.
 - Node/ArchiveEntry'de iki adın (görüntü / 7zz) nasıl taşınacağı.
 - Sınamalar: tümleşik sınama düzeninde, Python ile CP857 adlı (bayraksız, FAT) ZIP üretilerek
   (`zipfile.ZipInfo._encodeFilenameFlags` yaması ile) gerçek 7zz ve bsdtar'a karşı.
+
+## Revizyon (2026-12-01): yaklaşım B'ye geçildi
+
+Uygulama sırasında ortaya çıktı: macOS 7zz ASCII dışı baytları **atmıyor**, her baytı U+EF00+bayt özel
+karakterine çeviriyor (terminal bunları boş gösterdiği için tasarımda "atılıyor" sanıldı). Bu ad biçimi tekil ve
+geri çevrilebilir: `Öğrenci.txt` → `\u{EF99}\u{EFA7}renci.txt`, `Ğrenci.txt` → `\u{EFA6}renci.txt`. 7zz
+çıkartırken diske de bu adları yazıyor; Deflate64 ve şifreli girdileri sorunsuz açıyor (denendi).
+
+B'nin reddedilme gerekçesi ("adlar çakışır") geçersiz kaldı. Kullanıcı B'yi onayladı. Yeni yol:
+- Algılama ve doğru adlar aynı (merkez dizin, CP857). Eşleştirme koşulu: eski kodlu girdinin 7zz adı ==
+  `sevenZipForm(ad baytları)` (bayt < 0x80 → aynı karakter, ≥ 0x80 → U+EF00+bayt).
+- Çıkartma **7zz** ile, hedefle aynı diskteki geçici klasöre; sonra her öğenin adındaki U+EF80…U+EFFF dizileri
+  CP857 ile çözülerek yeniden adlandırılır (`restore`), üst düzey öğeler kipe göre hedefe taşınır.
+- bsdtar kullanılmaz. Tasarım maddeleri 4–6 (bsdtar), 10 (Deflate64) ve 12 (bsdtar parolası) geçersiz;
+  ilerleme, şifre, joker ve karantina bugünkü 7zz yolundan gelir.
+- Madde 7 (silme koruması) gereksiz: 7zz adları her zaman tekil. Silme bugünkü gibi 7zz adlarıyla.
+- Madde 8 ve 11 (ekleme) geçerli: eklenen dosyanın adı eski kodlu bir girdinin doğru adıyla aynıysa
+  "güncelleme" sayılır, eski girdi önce silinir. Klasörse reddedilir.
+- Madde 11'in ilk yarısı (aynı doğru ada düşen iki girdi → düzeltme yok) geçerli.
