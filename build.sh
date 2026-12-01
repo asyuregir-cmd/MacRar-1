@@ -98,10 +98,17 @@ if [[ $VARIANT == appstore ]]; then
   codesign --force --sign - --entitlements AppStore-Local.entitlements "$APP"
 else
   IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')
+  # Developer ID yoksa bu Mac'in "Apple Development" sertifikası: ad-hoc imzada her derleme macOS'a yeni bir
+  # uygulama gibi görünür ve Masaüstü/Belgeler izni her seferinde yeniden sorulur; sabit kimlikle izin kalır.
+  DEV_IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | grep -o '"Apple Development: [^"]*"' | head -1 | tr -d '"')
   if [[ -n "$IDENTITY" ]]; then
     echo "▸ İmzalanıyor: $IDENTITY"
     codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP/Contents/Resources/7zz"
     codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP"
+  elif [[ -n "$DEV_IDENTITY" ]]; then
+    echo "▸ İmzalanıyor (yerel geliştirici): $DEV_IDENTITY"
+    codesign --force --sign "$DEV_IDENTITY" "$APP/Contents/Resources/7zz"
+    codesign --force --sign "$DEV_IDENTITY" "$APP"
   else
     echo "▸ İmzalanıyor (ad-hoc)"
     codesign --force --sign - "$APP/Contents/Resources/7zz"
