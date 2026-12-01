@@ -1,3 +1,9 @@
+## MacRAR 1.4.4.3 (yerel düzeltmeler)
+
+**Yeni**
+- Windows'ta oluşturulmuş ZIP'lerde Türkçe dosya adları artık doğru: pencerede, çıkartmada, Göz At, Aç, Finder'a sürükleme ve sağ tık komutlarında "Öğrenci Listesi Şubat.xlsx" gibi görünür ve yazılır. Önceden harfler bozuk çıkıyordu.
+- Böyle bir ZIP'e aynı adlı dosya eklemek eski dosyanın yerine geçiyor (yanına ikinci bir kopya yazılmıyor).
+
 ## MacRAR 1.4.4.2 (yerel düzeltmeler)
 
 **Düzeltmeler**
