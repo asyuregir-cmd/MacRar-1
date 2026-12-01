@@ -477,13 +477,42 @@ do {
     expect(cd?.map(LegacyZipNames.isLegacy), [true, true, false, true], "isLegacy")
     expect(LegacyZipNames.readCentralDirectory(fx + "/utf.zip")?.contains(where: LegacyZipNames.isLegacy), false, "utf8NotLegacy")
     expect(LegacyZipNames.readCentralDirectory(fx + "/utf.zip")?.map(LegacyZipNames.decode).first, "Öğrenci Listesi Şubat.xlsx", "utf8Decoded")
-    expect(LegacyZipNames.asciiOnly("Öğrenci Listesi Şubat.xlsx"), "renci Listesi ubat.xlsx", "asciiOnlyMatches7zz")
+    expect(cd.map { $0.map { LegacyZipNames.sevenZipForm($0.nameBytes) } }?.first, "\u{EF99}\u{EFA7}renci Listesi \u{EF9E}ubat.xlsx", "sevenZipFormMatches7zz")
     expect(LegacyZipNames.readCentralDirectory(fx + "/ascii.txt") == nil, true, "notZipNil")
     expect(LegacyZipNames.readCentralDirectory(fx + "/yok.zip") == nil, true, "missingNil")
     expect(LegacyZipNames.readCentralDirectory(fx + "/enc.zip")?.map(LegacyZipNames.decode), ["Açık.txt", "Gizli Not.txt"], "patchedEncDecoded")
-    expect(["Store", "Deflate", "ZipCrypto Deflate", "AES-256 Deflate", "LZMA:eos", "BZip2", "PPMd", "xz", ""].map(LegacyZipNames.supportedByBsdtar),
-           [true, true, true, true, true, true, true, true, true], "bsdtarMethods")
-    expect(["Deflate64", "AES-256 Deflate64", "ZSTD"].map(LegacyZipNames.supportedByBsdtar), [false, false, false], "bsdtarUnsupported")
+}
+
+// Task 2: listelemede doğru adlar
+do {
+    let w = listInfo(fx + "/win.zip")
+    expect(w.legacyNames, true, "listLegacy")
+    expect(w.entries.map(\.name).sorted(), ["Resmi Yazılar/İzin Dilekçesi.docx", "ascii.txt", "Öğrenci Listesi Şubat.xlsx", "Şube"].sorted(), "listDecodedNames")
+    expect(w.entries.first { $0.name == "Öğrenci Listesi Şubat.xlsx" }?.sevenZipName, "\u{EF99}\u{EFA7}renci Listesi \u{EF9E}ubat.xlsx", "listKeeps7zName")
+    expect(w.entries.first { $0.name == "ascii.txt" }?.sevenZipName, nil, "asciiNo7zName")
+    expect(w.hasUnsafePaths, false, "legacyNoUnsafe")
+    let u = listInfo(fx + "/utf.zip")
+    expect(u.legacyNames, false, "utfUnchanged")
+    expect(u.entries.map(\.name).contains("Öğrenci Listesi Şubat.xlsx"), true, "utfNamesAsBefore")
+    expect(listInfo(fx + "/dup.zip").legacyNames, false, "duplicateDecodedFallsBack")
+    expect(listInfo(fx + "/meta.zip").entries.map(\.name), ["Öğrenci.txt"], "legacyMetaHidden")
+    expect(Node.buildTree(w.entries).children.map(\.name).contains("Şube"), true, "treeShowsDecoded")
+    expect(Node.buildTree(w.entries).children.map(\.name).contains("Resmi Yazılar"), true, "treeImplicitDirDecoded")
+    expect(listInfo(fx + "/collide.zip").entries.map(\.name).sorted(), ["Öğrenci.txt", "Ğrenci.txt"].sorted(), "collideDecoded")
+    expect(listInfo(fx + "/enc.zip").entries.map(\.name), ["Açık.txt", "Gizli Not.txt"], "encDecoded")
+    expect(listInfo(fx + "/enc.zip").entries.map(\.encrypted), [false, true], "encFlagsKept")
+    expect(listInfo(fx + "/d64.zip").entries.map(\.compression), ["Deflate64", "Deflate"], "d64MethodsKept")
+    let tree = Node.buildTree(w.entries)
+    let resmi = tree.children.first { $0.name == "Resmi Yazılar" }
+    expect(resmi?.path, "Resmi Yaz\u{EF8D}lar", "treePathIs7zName")
+    expect(resmi?.key, "Resmi Yazılar", "treeKeyIsDecoded")
+    expect(resmi?.children.first?.path, "Resmi Yaz\u{EF8D}lar/\u{EF98}zin Dilek\u{EF87}esi.docx", "treeChildPathIs7zName")
+    for z in ["win", "collide", "glob", "meta", "enc", "enc2", "d64", "d64dup"] {
+        let info = listInfo(fx + "/\(z).zip")
+        expect(info.entries.allSatisfy { LegacyZipNames.restore($0.sevenZipName ?? $0.name) == $0.name }, true, "restoreRoundTrip \(z)")
+    }
+    expect(LegacyZipNames.restore("Yeni Şube/\u{EF99}dev.txt"), "Yeni Şube/Ödev.txt", "restoreMixed")
+    expect(LegacyZipNames.restore("plain.txt"), "plain.txt", "restorePlain")
 }
 
 // MARK: - Sonuç

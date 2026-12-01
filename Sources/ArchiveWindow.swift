@@ -95,6 +95,8 @@ final class Node: NSObject {
             if ArchivePath.isAppleMetadata(e.name) { continue }
             // ".." ve mutlak yollu girdiler ağaca alınmaz; bunları içeren arşiv zaten çıkartılmaz
             guard let levels = ArchivePath.levels(e.name), !levels.isEmpty else { continue }
+            // Windows ZIP'lerinde ad doğru (Türkçe) addır; 7zz'ye verilecek yol ise 7zz'nin adıdır (aynı bileşen sayısı)
+            let toolLevels = e.sevenZipName.flatMap(ArchivePath.levels).flatMap { $0.count == levels.count ? $0 : nil }
             var parent = root
             for (i, lv) in levels.enumerated() {
                 let node: Node
@@ -102,7 +104,7 @@ final class Node: NSObject {
                     node = existing
                 } else {
                     let isLast = i == levels.count - 1
-                    node = Node(name: lv.name, path: lv.path, isDir: !isLast || e.isDirectory)
+                    node = Node(name: lv.name, path: toolLevels?[i].path ?? lv.path, isDir: !isLast || e.isDirectory)
                     node.key = lv.key
                     node.parent = parent
                     parent.children.append(node)

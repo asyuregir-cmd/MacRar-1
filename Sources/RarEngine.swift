@@ -18,6 +18,9 @@ struct ArchiveEntry {
     var encrypted: Bool = false
     var attributes: String = ""
     var compression: String = ""
+    /// 7zz'nin gördüğü ad, doğru (çözülmüş) addan farklıysa: Windows ZIP'lerinde Türkçe harfleri atılmış hâl.
+    /// 7zz'ye ad verilen işlemler (silme) bunu kullanır.
+    var sevenZipName: String? = nil
 
     var displayName: String { (name as NSString).lastPathComponent }
     var parentPath: String { (name as NSString).deletingLastPathComponent }
@@ -32,6 +35,10 @@ struct ArchiveInfo {
     /// Listelemede gizlenen macOS üstverisi girdilerinin (__MACOSX, ._ad) ham adları; jokersiz (-spd)
     /// çıkartmada -xr! desenleri çalışmadığından bunlar tek tek dışlanır
     var metadataNames: [String] = []
+    /// 7zz -slt'deki tüm Path değerleri, üstveri dahil, sırayla (merkez dizinle eşleştirmek için)
+    var sevenZipOrder: [String] = []
+    /// Windows ZIP'inde CP857 adlar düzeltildi: çıkartma bsdtar ile yapılır (7zz adları bozuk yazar)
+    var legacyNames: Bool = false
     /// tar.gz / tar.xz gibi: dış katman 7zz ile açılıp iç tar'a aktarılır
     var tarCompressed: Bool { Formats.isTarCompressed(path) }
 
@@ -321,7 +328,13 @@ enum RarRunner {
         if r.wrongPassword { return .wrongPassword }
         if r.notArchive || (!r.ok && !r.output.contains("----------")) { return .error(r) }
         guard r.output.contains("----------") || r.output.contains("Type = ") else { return .error(r) }
-        return .ok(parse7zListing(r.output, path: path, kind: Formats.kind(of: path)))
+        var info = parse7zListing(r.output, path: path, kind: Formats.kind(of: path))
+        // Windows ZIP'lerinde CP857 Türkçe adlar: merkez dizinden doğru adları al
+        if info.details.hasPrefix("ZIP"), !Formats.isMultiVolume(path),
+           let central = LegacyZipNames.readCentralDirectory(path) {
+            _ = LegacyZipNames.apply(to: &info, central: central)
+        }
+        return .ok(info)
     }
 
     // MARK: 7zz l -slt ayrıştırma
@@ -354,10 +367,12 @@ enum RarRunner {
 
         var entries: [ArchiveEntry] = []
         var metadataNames: [String] = []
+        var order: [String] = []
         var block: [String: String] = [:]
         func flush() {
             defer { block = [:] }
             guard let name = block["Path"], !name.isEmpty else { return }
+            order.append(name.hasSuffix("/") ? String(name.dropLast()) : name)
             // macOS üstverisi (__MACOSX, ._ad): Finder gibi gösterilmez, sayılmaz, çıkartılmaz
             if ArchivePath.isAppleMetadata(name) { metadataNames.append(name); return }
             let attrs = block["Attributes"] ?? ""
@@ -405,6 +420,7 @@ enum RarRunner {
         var info = ArchiveInfo(path: path, kind: kind, details: parts.joined(separator: ", "), entries: entries)
         info.headersEncrypted = false
         info.metadataNames = metadataNames
+        info.sevenZipOrder = order
         return info
     }
 }

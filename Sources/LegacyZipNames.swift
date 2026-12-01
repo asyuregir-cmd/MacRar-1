@@ -102,20 +102,67 @@ enum LegacyZipNames {
         return s.precomposedStringWithCanonicalMapping
     }
 
-    /// 7zz'nin eski kodlu ad için gösterdiği biçim: ASCII dışı karakterler atılmış
-    static func asciiOnly(_ s: String) -> String {
-        String(String.UnicodeScalarView(s.unicodeScalars.filter { $0.value < 0x80 }))
+    /// 7zz'nin eski kodlu ad için gösterdiği ve diske yazdığı biçim: ASCII baytlar aynen, ≥ 0x80 her bayt
+    /// U+EF00+bayt (U+EF80…U+EFFF) özel karakteri. Terminalde boş görünür ama tekil ve geri çevrilebilir.
+    static func sevenZipForm(_ bytes: [UInt8]) -> String {
+        var v = String.UnicodeScalarView()
+        for b in bytes { v.append(Unicode.Scalar(b < 0x80 ? UInt32(b) : 0xEF00 + UInt32(b))!) }
+        var s = String(v).replacingOccurrences(of: "\\", with: "/")
+        while s.hasSuffix("/") { s.removeLast() }
+        return s
     }
 
-    // MARK: bsdtar
+    /// 7zz biçimli adı doğru Türkçe ada çevirir: U+EF80…U+EFFF dizileri bayta dönüp CP857 ile çözülür,
+    /// diğer karakterler (ASCII, UTF-8 girdilerin harfleri) korunur. Sonuç NFC.
+    static func restore(_ s: String) -> String {
+        var out = ""
+        var run: [UInt8] = []
+        func flush() {
+            guard !run.isEmpty else { return }
+            out += String(data: Data(run), encoding: cp857) ?? String(decoding: run, as: UTF8.self)
+            run.removeAll()
+        }
+        for u in s.unicodeScalars {
+            if (0xEF80...0xEFFF).contains(u.value) { run.append(UInt8(u.value - 0xEF00)) }
+            else { flush(); out.unicodeScalars.append(u) }
+        }
+        flush()
+        return out.precomposedStringWithCanonicalMapping
+    }
 
-    /// macOS bsdtar'ın (libarchive 3.7.4) açabildiği ZIP yöntemleri (denendi). 7zz'nin Method alanı:
-    /// "ZipCrypto Deflate", "AES-256 Deflate64", "LZMA:eos"… Boş (klasör) → true. Bilinmeyen → false (7zz ile çıkar).
-    static func supportedByBsdtar(method: String) -> Bool {
-        let tokens = method.split(separator: " ").map(String.init)
-            .filter { $0 != "ZipCrypto" && !$0.hasPrefix("AES") }
-        guard let m = tokens.first else { return true }
-        let base = (m.split(separator: ":").first.map(String.init) ?? m).lowercased()
-        return ["store", "deflate", "bzip2", "lzma", "ppmd", "xz"].contains(base)
+    /// Adda 7zz'nin eski kodlu bayt karakteri var mı?
+    static func hasSevenZipBytes(_ s: String) -> Bool {
+        s.unicodeScalars.contains { (0xEF80...0xEFFF).contains($0.value) }
+    }
+
+    // MARK: Listelemeye uygulama
+
+    /// Merkez dizindeki doğru adları 7zz listelemesine sırayla eşler. Tutarsızlıkta (sayı, ad biçimi) ya da iki
+    /// girdi aynı doğru ada düşüyorsa (bir dosya diğerinin üzerine yazılırdı) hiçbir şey değişmez, false döner.
+    @discardableResult
+    static func apply(to info: inout ArchiveInfo, central: [ZipCentralEntry]) -> Bool {
+        guard central.contains(where: isLegacy), central.count == info.sevenZipOrder.count else { return false }
+        var pairs: [(raw: String, decoded: String)] = []
+        for (raw, e) in zip(info.sevenZipOrder, central) {
+            let decoded = decode(e)
+            if isLegacy(e) {
+                guard raw == sevenZipForm(e.nameBytes) else { return false }
+            } else {
+                guard raw.precomposedStringWithCanonicalMapping == decoded else { return false }
+            }
+            pairs.append((raw, decoded))
+        }
+        guard Set(pairs.map(\.decoded)).count == pairs.count else { return false }
+        let visible = pairs.filter { !ArchivePath.isAppleMetadata($0.raw) }
+        guard visible.count == info.entries.count else { return false }
+        for i in info.entries.indices {
+            guard info.entries[i].name == visible[i].raw else { return false }
+        }
+        for i in info.entries.indices where visible[i].decoded != visible[i].raw {
+            info.entries[i].sevenZipName = visible[i].raw
+            info.entries[i].name = visible[i].decoded
+        }
+        info.legacyNames = true
+        return true
     }
 }
