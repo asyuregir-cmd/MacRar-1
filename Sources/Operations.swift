@@ -192,6 +192,27 @@ enum Ops {
 
     // MARK: Windows ZIP'lerinde Türkçe adlar
 
+    enum AddPlan: Equatable { case add, replaceFirst([String]), refuse }
+
+    /// Windows ZIP'ine aynı (Türkçe) adlı öğe eklemek: 7zz eski girdiyi kendi adıyla tanımadığından yanına ikinci
+    /// bir girdi yazar. Dosyaysa eski girdi önce silinir (güncelleme); klasörse ya da arşivde o ad bir klasörse
+    /// adlar karışacağından reddedilir.
+    static func addPlan(info: ArchiveInfo, items: [String]) -> AddPlan {
+        guard info.legacyNames else { return .add }
+        var replace: [String] = []
+        for item in items {
+            let name = (item as NSString).lastPathComponent.precomposedStringWithCanonicalMapping
+            let legacy = info.entries.filter { e in
+                e.sevenZipName != nil && (e.name == name || e.name.hasPrefix(name + "/"))
+            }
+            guard !legacy.isEmpty else { continue }
+            let exact = legacy.filter { $0.name == name && !$0.isDirectory }
+            if isDirectoryPath(item) || exact.count != 1 || legacy.count != 1 { return .refuse }
+            replace.append(exact[0].sevenZipName!)
+        }
+        return replace.isEmpty ? .add : .replaceFirst(replace)
+    }
+
     /// Windows ZIP'i (CP857 adlar): 7zz hedefle aynı diskteki geçici klasöre çıkartır, adlar Türkçe'ye çevrilip
     /// kipe göre hedefe taşınır. İptal ya da yanlış şifrede hedefe hiçbir şey düşmez.
     private static func runLegacyExtract(info: ArchiveInfo, names: [String]?, dest: String, password: String?, mode: OverwriteArg,
@@ -456,10 +477,26 @@ enum Ops {
         }
         if info.kind == .rar, !RarTools.ensureAvailable() { completion(false, password); return }
         guard FolderAccess.ensure((info.path as NSString).deletingLastPathComponent, write: true) else { completion(false, password); return }
+        let plan = addPlan(info: info, items: items)
+        if plan == .refuse {
+            Dialogs.error(L("Eklenemedi"), L("Arşivde Windows'ta oluşturulmuş aynı adlı bir klasör var; üzerine eklemek adları karıştırır. Klasörü ayrı bir arşive ekleyin."))
+            completion(false, password); return
+        }
         var pw = password
         if info.hasEncryptedFiles, pw == nil {
             guard let p = Dialogs.askPassword(archiveName: name(info.path)) else { completion(false, nil); return }
             pw = p
+        }
+        if case .replaceFirst(let old) = plan {
+            // Aynı adlı eski (Windows) girdi önce silinir, sonra yenisi eklenir: arşivde tek ve doğru adlı kalır
+            runJob(title: LF("Ekleniyor: %@", name(info.path)), stages: deleteStages(info: info, names: old, password: pw), host: host, totalFiles: nil) { r in
+                if r.cancelled { completion(false, pw); return }
+                guard r.ok else { Dialogs.error(L("Ekleme başarısız"), r.errorSummary, details: r.output); completion(false, pw); return }
+                var updated = info
+                updated.entries.removeAll { e in e.sevenZipName.map(old.contains) ?? false }
+                add(info: updated, items: items, password: pw, host: host, completion: completion)
+            }
+            return
         }
         runJob(title: LF("Ekleniyor: %@", name(info.path)), stages: addStages(info: info, items: items, password: pw), host: host, totalFiles: nil) { r in
             if r.cancelled { completion(false, pw); return }

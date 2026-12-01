@@ -612,6 +612,38 @@ do {
     expect(FileManager.default.fileExists(atPath: (t2 as NSString).appendingPathComponent(a.localPath)), true, "normalArchiveKeyEqualsPath")
 }
 
+// Task 5: eklemede güncelleme koruması
+do {
+    let win = listInfo(fx + "/win.zip")
+    let d = tmpDir()
+    write(d + "/Öğrenci Listesi Şubat.xlsx", "yeni sürüm")
+    write(d + "/yeni.txt", "y")
+    write(d + "/ascii.txt", "a2")
+    write(d + "/Resmi Yazılar/ek.txt", "e")
+    write(d + "/Şube", "dosya")
+    expect(Ops.addPlan(info: win, items: [d + "/Öğrenci Listesi Şubat.xlsx"]),
+           .replaceFirst(["\u{EF99}\u{EFA7}renci Listesi \u{EF9E}ubat.xlsx"]), "addSameDecodedReplaces")
+    expect(Ops.addPlan(info: win, items: [d + "/yeni.txt"]), .add, "addUnrelated")
+    expect(Ops.addPlan(info: win, items: [d + "/ascii.txt"]), .add, "addSameAsNonLegacyIsNormal")
+    expect(Ops.addPlan(info: listInfo(fx + "/utf.zip"), items: [d + "/Öğrenci Listesi Şubat.xlsx"]), .add, "addNonLegacyUnchanged")
+    expect(Ops.addPlan(info: win, items: [d + "/Resmi Yazılar"]), .refuse, "addFolderSameNameRefused")
+    expect(Ops.addPlan(info: win, items: [d + "/Şube"]), .refuse, "addFileOverLegacyFolderRefused")
+    expect(Ops.addPlan(info: win, items: [d + "/yeni.txt", d + "/Resmi Yazılar"]), .refuse, "addAnyRefusedRefusesAll")
+
+    let w2 = tmpDir()
+    try! FileManager.default.copyItem(atPath: fx + "/win.zip", toPath: w2 + "/w.zip")
+    let info = listInfo(w2 + "/w.zip")
+    if case .replaceFirst(let old) = Ops.addPlan(info: info, items: [d + "/Öğrenci Listesi Şubat.xlsx"]) {
+        expect(runJobSync(Ops.deleteStages(info: info, names: old, password: nil)).ok, true, "addReplace: delete ok")
+        expect(runJobSync(Ops.addStages(info: listInfo(w2 + "/w.zip"), items: [d + "/Öğrenci Listesi Şubat.xlsx"], password: nil)).ok, true, "addReplace: add ok")
+    }
+    let after = listInfo(w2 + "/w.zip")
+    expect(after.entries.filter { $0.name == "Öğrenci Listesi Şubat.xlsx" }.count, 1, "addReplaceEndToEnd")
+    expect(after.entries.first { $0.name == "Öğrenci Listesi Şubat.xlsx" }?.sevenZipName, nil, "addReplace: new UTF-8 entry replaced old")
+    expect(after.legacyNames, true, "addReplace: other names still fixed")
+    expect(after.entries.map(\.name).contains("Resmi Yazılar/İzin Dilekçesi.docx"), true, "addReplace: others intact")
+}
+
 // MARK: - Sonuç
 
 if failures > 0 {
