@@ -520,10 +520,10 @@ do {
 @discardableResult
 func legacyExtract(_ info: ArchiveInfo, names: [String]? = nil, dest: String, password: String? = nil,
                    mode: Ops.OverwriteArg = .rename, quarantine: Data? = nil) -> (ok: Bool, moved: [String], staging: String) {
-    let staging = CompressOptions.temporaryDirectory(near: dest)
+    let staging = CompressOptions.temporaryDirectory(near: (dest as NSString).appendingPathComponent("x"))
     let started = Date()
     let r = runJobSync(Ops.extractStages(info: info, names: names, dest: staging, password: password, mode: .overwrite))
-    let moved = Ops.finishLegacyExtract(staging: staging, dest: dest, mode: mode, quarantine: quarantine, started: started)
+    let moved = Ops.finishLegacyExtract(staging: staging, dest: dest, mode: mode, quarantine: quarantine, started: started).moved
     return (r.ok, moved, staging)
 }
 func nfcContents(_ path: String) -> [String] { dirContents(path).map { $0.precomposedStringWithCanonicalMapping }.sorted() }
@@ -642,6 +642,54 @@ do {
     expect(after.entries.first { $0.name == "Öğrenci Listesi Şubat.xlsx" }?.sevenZipName, nil, "addReplace: new UTF-8 entry replaced old")
     expect(after.legacyNames, true, "addReplace: other names still fixed")
     expect(after.entries.map(\.name).contains("Resmi Yazılar/İzin Dilekçesi.docx"), true, "addReplace: others intact")
+}
+
+// Son inceleme düzeltmeleri
+do {
+    // I1: eski kodlu klasörde UTF-8 bayraklı dosya — tek klasör olarak çıkmalı, seçilince tamamı gelmeli
+    let md = listInfo(fx + "/mixeddir.zip")
+    expect(md.legacyNames, true, "mixedFolder: legacy")
+    let d1 = tmpDir()
+    legacyExtract(md, dest: d1)
+    expect(nfcContents(d1), ["Resmi Yazılar"], "mixedFolderExtractAll: one folder")
+    expect(nfcContents(d1 + "/Resmi Yazılar"), ["Rapor – Ekim.docx", "İzin Dilekçesi.docx"].sorted(), "mixedFolderExtractAll: both files")
+    let folder = Node.buildTree(md.entries).children.first { $0.name == "Resmi Yazılar" }!
+    let d2 = tmpDir()
+    legacyExtract(md, names: ArchiveWindowController.paths(for: [folder]), dest: d2)
+    expect(nfcContents(d2 + "/Resmi Yazılar"), ["Rapor – Ekim.docx", "İzin Dilekçesi.docx"].sorted(), "mixedFolderSelect")
+    expect(folder.children.count, 2, "mixedFolderTree: both children")
+
+    // I2: Türkçe adlı şifreli dosya tek başına seçilince şifre gerektiği anlaşılmalı
+    let es = listInfo(fx + "/encsel.zip")
+    let tree = Node.buildTree(es.entries)
+    let secret = tree.children.first { $0.name == "Şifreli Not.txt" }!
+    let plain = tree.children.first { $0.name == "Küçük.txt" }!
+    expect(Ops.needsPassword(info: es, names: [secret.path]), true, "encryptedLegacySelectionNeedsPassword")
+    expect(Ops.needsPassword(info: es, names: [plain.path]), false, "plainLegacySelectionNoPassword")
+
+    // Taşıma hatası: hedefe yazılamazsa çıkanlar kaybolmamalı, hata bildirilmeli
+    let ro = tmpDir()
+    chmod(ro, 0o555)
+    let staging = CompressOptions.temporaryDirectory(near: ro + "/x")
+    _ = runJobSync(Ops.extractStages(info: listInfo(fx + "/win.zip"), names: nil, dest: staging, password: nil, mode: .overwrite))
+    let res = Ops.finishLegacyExtract(staging: staging, dest: ro, mode: .rename, quarantine: nil, started: Date())
+    chmod(ro, 0o755)
+    expect(res.failed.isEmpty, false, "moveFailureReported")
+    expect(res.keptStaging.map { FileManager.default.fileExists(atPath: $0) }, true, "moveFailureKeepsStaging")
+
+    // Ekleme sırası: önce yeni ekle, sonra eskiyi sil — arada iptal olursa eski dosya kaybolmaz
+    let w = tmpDir()
+    try! FileManager.default.copyItem(atPath: fx + "/win.zip", toPath: w + "/w.zip")
+    let d = tmpDir()
+    write(d + "/Öğrenci Listesi Şubat.xlsx", "yeni sürüm")
+    let seq = Ops.addSequence(info: listInfo(w + "/w.zip"), items: [d + "/Öğrenci Listesi Şubat.xlsx"], password: nil)
+    expect(seq.map { $0.first?.args.first ?? "" }, ["a", "d"], "addReplaceAddsFirst")
+    _ = runJobSync(seq[0])   // yalnız ilk adım (ikincisi iptal edilmiş gibi)
+    let mid = listInfo(w + "/w.zip")
+    // Arada iki "Öğrenci…" girdisi var; düzeltme (doğru olarak) uygulanmaz, eski girdi 7zz adıyla görünür
+    expect(mid.entries.contains { $0.name == "\u{EF99}\u{EFA7}renci Listesi \u{EF9E}ubat.xlsx" }, true, "addReplaceCancelKeepsOld")
+    _ = runJobSync(seq[1])
+    expect(listInfo(w + "/w.zip").entries.filter { $0.name == "Öğrenci Listesi Şubat.xlsx" }.count, 1, "addReplaceSequenceEndsWithOne")
 }
 
 // MARK: - Sonuç

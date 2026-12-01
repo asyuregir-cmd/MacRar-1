@@ -15,11 +15,17 @@ os.chdir(OUT)
 BODY = ("satır metin\n" * 20000).encode()
 
 
-def legacy_zip(fn, names, utf8=False):
-    """Python zipfile ile; utf8=False ise adlar CP857, bayrak kapalı, yapan sistem FAT (Windows)."""
+def legacy_zip(fn, names, utf8=False, utf8_names=()):
+    """Python zipfile ile; utf8=False ise adlar CP857, bayrak kapalı, yapan sistem FAT (Windows).
+    utf8_names: aynı arşivde UTF-8 bayraklı yazılacak adlar (sonradan eklenmiş girdiler gibi).
+    Not: zipfile'ın "a" (ekleme) kipi mevcut adları yeniden kodladığı için kullanılmaz."""
     orig = zipfile.ZipInfo._encodeFilenameFlags
     if not utf8:
-        zipfile.ZipInfo._encodeFilenameFlags = lambda self: (self.filename.encode("cp857"), self.flag_bits & ~0x800)
+        def enc(self):
+            if self.filename in utf8_names:
+                return self.filename.encode("utf-8"), self.flag_bits | 0x800
+            return self.filename.encode("cp857"), self.flag_bits & ~0x800
+        zipfile.ZipInfo._encodeFilenameFlags = enc
     try:
         with zipfile.ZipFile(fn, "w") as zf:
             for n in names:
@@ -75,11 +81,16 @@ legacy_zip("utf.zip", ["Öğrenci Listesi Şubat.xlsx", "Resmi Yazılar/İzin Di
 legacy_zip("collide.zip", ["Öğrenci.txt", "Ğrenci.txt"])
 legacy_zip("glob.zip", ["Ödev?.txt", "Ödev1.txt", "Ödev[a].txt"])
 legacy_zip("meta.zip", ["Öğrenci.txt", "__MACOSX/._Öğrenci.txt", "._x"])
-# dup.zip: eski kodlu Öğrenci.txt + sonradan eklenmiş UTF-8 bayraklı Öğrenci.txt
-legacy_zip("dup.zip", ["Öğrenci.txt"])
-with zipfile.ZipFile("dup.zip", "a") as zf:
-    zi = zipfile.ZipInfo("Öğrenci.txt")
-    zf.writestr(zi, b"yeni")
+# dup.zip: eski kodlu Öğrenci.txt + sonradan eklenmiş UTF-8 bayraklı Öğrenci.txt (aynı ad, iki kodlama).
+# İkinci girdi UTF-8 bayraklı yer tutucu adla yazılıp baytları aynı uzunluktaki UTF-8 "Öğrenci.txt" ile değiştirilir.
+legacy_zip("dup.zip", ["Öğrenci.txt", "PPPPPPPPPPPPP"], utf8_names=("PPPPPPPPPPPPP",))
+_d = open("dup.zip", "rb").read()
+assert len("Öğrenci.txt".encode("utf-8")) == 13
+open("dup.zip", "wb").write(_d.replace(b"PPPPPPPPPPPPP", "Öğrenci.txt".encode("utf-8")))
+
+# mixeddir.zip: eski kodlu klasör içinde sonradan eklenmiş UTF-8 bayraklı dosya (aynı Türkçe klasör adı)
+legacy_zip("mixeddir.zip", ["Resmi Yazılar/İzin Dilekçesi.docx", "Resmi Yazılar/Rapor – Ekim.docx"],
+           utf8_names=("Resmi Yazılar/Rapor – Ekim.docx",))
 
 # Şifreli ve Deflate64 olanlar 7zz ile yapılıp adları yerinde değiştirilir
 work = "_yap"
@@ -93,6 +104,10 @@ sevenz("a", "-y", "-tzip", "-psecret", "-mem=ZipCrypto", "../enc.zip", "Gizli No
 # enc2.zip: şifreli önce
 sevenz("a", "-y", "-tzip", "-psecret", "-mem=ZipCrypto", "../enc2.zip", "Gizli Not.txt")
 sevenz("a", "-y", "-tzip", "../enc2.zip", "Acik.txt")
+# encsel.zip: Türkçe adlı şifreli dosya (yalnız o seçilince şifre sorulmalı)
+make_file("Sifreli Not.txt")
+sevenz("a", "-y", "-tzip", "-psecret", "-mem=ZipCrypto", "../encsel.zip", "Sifreli Not.txt")
+sevenz("a", "-y", "-tzip", "../encsel.zip", "Kucuk.txt")
 sevenz("a", "-y", "-tzip", "-mm=Deflate64", "../d64.zip", "Buyuk Dosya.txt")
 sevenz("a", "-y", "-tzip", "-mm=Deflate", "../d64.zip", "Kucuk.txt")
 sevenz("a", "-y", "-tzip", "-mm=Deflate64", "../d64dup.zip", "Ogrenci.txt", "Grenci.txt")
@@ -100,6 +115,7 @@ os.chdir("..")
 patch_names("enc.zip", {"Acik.txt": "Açık.txt"})
 patch_names("enc2.zip", {"Acik.txt": "Açık.txt"})
 patch_names("d64.zip", {"Buyuk Dosya.txt": "Büyük Dosya.txt", "Kucuk.txt": "Küçük.txt"})
+patch_names("encsel.zip", {"Sifreli Not.txt": "Şifreli Not.txt", "Kucuk.txt": "Küçük.txt"})
 patch_names("d64dup.zip", {"Ogrenci.txt": "Öğrenci.txt", "Grenci.txt": "Ğrenci.txt"})
 make_file("Buyuk.icerik", BODY)
 make_file("ascii.txt", b"zip degil")

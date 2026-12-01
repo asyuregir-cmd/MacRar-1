@@ -35,6 +35,8 @@ enum L10n {
         "Sıkıştırma uyarılarla tamamlandı": "Compression finished with warnings",
         "Sıkıştırma tamamlandı": "Compression finished",
         "Eklenemedi": "Could not add",
+        "Bazı öğeler hedefe taşınamadı": "Some items could not be moved to the destination",
+        "Şu öğeler hedef klasöre yazılamadı:\n%@\n\nÇıkartılan hâlleri şu klasörde duruyor:\n%@": "These items could not be written to the destination folder:\n%@\n\nTheir extracted copies are in this folder:\n%@",
         "Arşivde Windows'ta oluşturulmuş aynı adlı bir klasör var; üzerine eklemek adları karıştırır. Klasörü ayrı bir arşive ekleyin.": "The archive has a folder with the same name that was created on Windows; adding over it would mix up the names. Add the folder to a separate archive.",
         "Arşiv kaynak klasörün içinde olduğu için kaynak dosyalar silinmedi.": "The source files were not deleted because the archive is inside the source folder.",
         "Bazı dosyalar arşive girmediği için kaynak dosyalar silinmedi.": "The source files were not deleted because some files were not added to the archive.",

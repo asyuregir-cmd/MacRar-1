@@ -35,6 +35,9 @@ final class EmptyStateView: NSView {
 final class Node: NSObject {
     let name: String
     let path: String        // 7zz'ye verilen ham yol; seçim, çıkartma ve silme bunu kullanır
+    /// Aynı (Türkçe) klasör adına düşen başka 7zz yolları: Windows ZIP'inde eski kodlu girdilerle sonradan
+    /// eklenmiş UTF-8 girdiler aynı klasördeyse 7zz ikisini ayrı klasör görür
+    var extraPaths: [String] = []
     var key = ""            // normalize yol ("./" yok); filtre ve görüntüleme için
     let isDir: Bool
     var entry: ArchiveEntry?
@@ -105,6 +108,8 @@ final class Node: NSObject {
                 let node: Node
                 if let existing = map[lv.key] {
                     node = existing
+                    let toolPath = toolLevels?[i].path ?? lv.path
+                    if toolPath != node.path, !node.extraPaths.contains(toolPath) { node.extraPaths.append(toolPath) }
                 } else {
                     let isLast = i == levels.count - 1
                     node = Node(name: lv.name, path: toolLevels?[i].path ?? lv.path, isDir: !isLast || e.isDirectory)
@@ -433,9 +438,9 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// Seçili düğümlerin arşiv yolları (alt öğeleri zaten kapsayan klasörler sadeleştirilir)
     private func selectedPaths() -> [String] { Self.paths(for: selectedNodes()) }
 
-    private static func paths(for nodes: [Node]) -> [String] {
-        let dirs = nodes.filter { $0.isDir }.map { $0.path + "/" }
-        return nodes.filter { n in !dirs.contains { n.path.hasPrefix($0) } }.map { $0.path }
+    static func paths(for nodes: [Node]) -> [String] {
+        let dirs = nodes.filter { $0.isDir }.flatMap { [$0.path] + $0.extraPaths }.map { $0 + "/" }
+        return nodes.flatMap { [$0.path] + $0.extraPaths }.filter { p in !dirs.contains { p.hasPrefix($0) } }
     }
 
     // MARK: Eylemler
