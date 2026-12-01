@@ -456,6 +456,36 @@ do {
     expect(dirContents(dest + "/ç?ğ"), ["x.txt"], "literalExcludeTurkishSkipsMetadata")
 }
 
+// MARK: - Türkçe ZIP adları (Windows CP857)
+
+let repoRoot = ((workRoot as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
+    .replacingOccurrences(of: "/build", with: "", options: .backwards)
+/// tests/fixtures/make_legacy_zips.py ile Windows gibi CP857 adlı ZIP'ler üretir
+func makeLegacyZips(_ dir: String) {
+    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    p.arguments = ["-I", repoRoot + "/tests/fixtures/make_legacy_zips.py", dir, RarRunner.url(.sevenZip).path]
+    try! p.run(); p.waitUntilExit()
+    precondition(p.terminationStatus == 0, "make_legacy_zips.py başarısız")
+}
+func nfd(_ s: String) -> String { s.decomposedStringWithCanonicalMapping }
+let fx = tmpDir(); makeLegacyZips(fx)
+
+// Task 1: merkez dizin okuyucu ve ad çözme
+do {
+    let cd = LegacyZipNames.readCentralDirectory(fx + "/win.zip")
+    expect(cd?.map(LegacyZipNames.decode), ["Öğrenci Listesi Şubat.xlsx", "Resmi Yazılar/İzin Dilekçesi.docx", "ascii.txt", "Şube"], "decodeCP857")
+    expect(cd?.map(LegacyZipNames.isLegacy), [true, true, false, true], "isLegacy")
+    expect(LegacyZipNames.readCentralDirectory(fx + "/utf.zip")?.contains(where: LegacyZipNames.isLegacy), false, "utf8NotLegacy")
+    expect(LegacyZipNames.readCentralDirectory(fx + "/utf.zip")?.map(LegacyZipNames.decode).first, "Öğrenci Listesi Şubat.xlsx", "utf8Decoded")
+    expect(LegacyZipNames.asciiOnly("Öğrenci Listesi Şubat.xlsx"), "renci Listesi ubat.xlsx", "asciiOnlyMatches7zz")
+    expect(LegacyZipNames.readCentralDirectory(fx + "/ascii.txt") == nil, true, "notZipNil")
+    expect(LegacyZipNames.readCentralDirectory(fx + "/yok.zip") == nil, true, "missingNil")
+    expect(LegacyZipNames.readCentralDirectory(fx + "/enc.zip")?.map(LegacyZipNames.decode), ["Açık.txt", "Gizli Not.txt"], "patchedEncDecoded")
+    expect(["Store", "Deflate", "ZipCrypto Deflate", "AES-256 Deflate", "LZMA:eos", "BZip2", "PPMd", "xz", ""].map(LegacyZipNames.supportedByBsdtar),
+           [true, true, true, true, true, true, true, true, true], "bsdtarMethods")
+    expect(["Deflate64", "AES-256 Deflate64", "ZSTD"].map(LegacyZipNames.supportedByBsdtar), [false, false, false], "bsdtarUnsupported")
+}
+
 // MARK: - Sonuç
 
 if failures > 0 {
