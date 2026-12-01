@@ -138,3 +138,15 @@ B'nin reddedilme gerekçesi ("adlar çakışır") geçersiz kaldı. Kullanıcı 
 - Madde 8 ve 11 (ekleme) geçerli: eklenen dosyanın adı eski kodlu bir girdinin doğru adıyla aynıysa
   "güncelleme" sayılır, eski girdi önce silinir. Klasörse reddedilir.
 - Madde 11'in ilk yarısı (aynı doğru ada düşen iki girdi → düzeltme yok) geçerli.
+
+## Ek (2026-12-01, 1.4.4.4): ertelenen küçükler
+
+- Kipler artık dosya dosya (7zz -aou/-aos gibi): var olan klasöre girilir; yeniden adlandır = çakışan dosyaya
+  7zz'nin verdiği "ad_1.uzantı" adı, atla = yalnız çakışan dosya taşınmaz. Yukarıdaki 4. maddedeki üst düzey
+  davranışın yerine geçer.
+- Yalnızca büyük-küçük harfle ayrılan adlar geçici klasörde çakışırsa ikincisi "_1" alır.
+- EOCD: açıklama uzunluğu dosya sonuna denk gelen kayıt seçilir (yoksa sona en çok yaklaşan); merkez dizin 64 MB'ı
+  aşarsa düzeltme yapılmaz.
+- Uzun adlar sorun değil: macOS dosya sistemleri adı karakterle sayar, 7zz biçimi gerçek adla aynı karakter sayısında
+  (long.zip sınaması).
+- runLegacyExtract'in sonuç adımı concludeLegacyExtract'e ayrıldı ve sınandı (iptal, yanlış şifre, yarım kalma).

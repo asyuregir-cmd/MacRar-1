@@ -18,8 +18,8 @@ struct ArchiveEntry {
     var encrypted: Bool = false
     var attributes: String = ""
     var compression: String = ""
-    /// 7zz'nin gördüğü ad, doğru (çözülmüş) addan farklıysa: Windows ZIP'lerinde Türkçe harfleri atılmış hâl.
-    /// 7zz'ye ad verilen işlemler (silme) bunu kullanır.
+    /// 7zz'nin gördüğü ad, doğru (çözülmüş) addan farklıysa: Windows ZIP'lerinde Türkçe harflerin U+EF00+bayt
+    /// karakterleriyle yazıldığı hâl. 7zz'ye ad verilen işlemler (seçili çıkartma, silme, şifre denetimi) bunu kullanır.
     var sevenZipName: String? = nil
 
     var displayName: String { (name as NSString).lastPathComponent }
@@ -37,7 +37,7 @@ struct ArchiveInfo {
     var metadataNames: [String] = []
     /// 7zz -slt'deki tüm Path değerleri, üstveri dahil, sırayla (merkez dizinle eşleştirmek için)
     var sevenZipOrder: [String] = []
-    /// Windows ZIP'inde CP857 adlar düzeltildi: çıkartma bsdtar ile yapılır (7zz adları bozuk yazar)
+    /// Windows ZIP'inde CP857 adlar düzeltildi: 7zz geçici klasöre çıkartır, adlar geri çevrilip hedefe taşınır
     var legacyNames: Bool = false
     /// tar.gz / tar.xz gibi: dış katman 7zz ile açılıp iç tar'a aktarılır
     var tarCompressed: Bool { Formats.isTarCompressed(path) }

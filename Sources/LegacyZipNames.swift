@@ -9,16 +9,18 @@ struct ZipCentralEntry {
 }
 
 /// Windows'un yerleşik ZIP aracı adları eski OEM kod sayfasında (Türkçe Windows'ta CP857) ve UTF-8 bayrağı
-/// olmadan yazar. macOS'taki 7zz bu adlardaki ASCII dışı baytları atıyor ("Öğrenci" → "renci"); bilgi geri
-/// gelmediği için adlar ZIP'in merkez dizininden ham olarak okunup CP857 ile çözülür.
+/// olmadan yazar. macOS'taki 7zz bu adlardaki ASCII dışı her baytı U+EF00+bayt özel karakterine çevirir
+/// (terminalde "Öğrenci" → "renci" gibi görünür). Doğru adlar ZIP'in merkez dizininden ham olarak okunup CP857
+/// ile çözülür; 7zz'nin yazdığı adlar restore(_:) ile geri çevrilir.
 enum LegacyZipNames {
     private static let cp857 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
         CFStringEncoding(CFStringEncodings.dosTurkish.rawValue)))
 
     // MARK: Merkez dizin
 
-    /// Merkez dizini okur. ZIP değilse, çok diskliyse, ZIP64 ise ya da yapı tutarsızsa nil (düzeltme yapılmaz).
-    static func readCentralDirectory(_ path: String) -> [ZipCentralEntry]? {
+    /// Merkez dizini okur. ZIP değilse, çok diskliyse, ZIP64 ise, merkez dizin maxDirectorySize'ı aşıyorsa
+    /// (64 MB ≈ yüz binlerce girdi) ya da yapı tutarsızsa nil (düzeltme yapılmaz).
+    static func readCentralDirectory(_ path: String, maxDirectorySize: Int = 64 << 20) -> [ZipCentralEntry]? {
         guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? fh.close() }
         guard let size = try? fh.seekToEnd(), size >= 22 else { return nil }
@@ -26,11 +28,17 @@ enum LegacyZipNames {
         try? fh.seek(toOffset: size - tailLen)
         guard let tail = try? fh.read(upToCount: Int(tailLen)), tail.count == Int(tailLen) else { return nil }
         let t = [UInt8](tail)
-        // Son EOCD imzası (PK\5\6)
-        var eocd = -1
+        // EOCD imzası (PK\5\6) sondan aranır. Açıklamanın içinde de bu imza geçebilir: gerçek kayıt, açıklama
+        // uzunluğu dosyanın sonuna tam denk gelendir. Öyle bir kayıt yoksa (sonda fazladan bayt) açıklaması
+        // dosya sonuna en çok yaklaşan (ama taşmayan) kayıt alınır.
+        var eocd = -1, bestEnd = -1
         var i = t.count - 22
         while i >= 0 {
-            if t[i] == 0x50, t[i + 1] == 0x4B, t[i + 2] == 0x05, t[i + 3] == 0x06 { eocd = i; break }
+            if t[i] == 0x50, t[i + 1] == 0x4B, t[i + 2] == 0x05, t[i + 3] == 0x06 {
+                let end = i + 22 + Int(u16(t, i + 20))
+                if end == t.count { eocd = i; break }
+                if end < t.count, end > bestEnd { eocd = i; bestEnd = end }
+            }
             i -= 1
         }
         guard eocd >= 0 else { return nil }
@@ -40,7 +48,8 @@ enum LegacyZipNames {
         let total = u16(t, eocd + 10)
         let cdSize = u32(t, eocd + 12), cdOffset = u32(t, eocd + 16)
         guard disk == 0, cdDisk == 0, total != 0xFFFF, cdSize != 0xFFFF_FFFF, cdOffset != 0xFFFF_FFFF,
-              UInt64(cdOffset) + UInt64(cdSize) <= size else { return nil }
+              UInt64(cdOffset) + UInt64(cdSize) <= size,
+              Int(cdSize) <= maxDirectorySize else { return nil }   // bozuk/kötü niyetli dev değer belleğe okunmasın
         try? fh.seek(toOffset: UInt64(cdOffset))
         guard let cdData = try? fh.read(upToCount: Int(cdSize)), cdData.count == Int(cdSize) else { return nil }
         let cd = [UInt8](cdData)

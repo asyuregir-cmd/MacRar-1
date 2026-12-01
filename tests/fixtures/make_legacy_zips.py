@@ -92,6 +92,19 @@ open("dup.zip", "wb").write(_d.replace(b"PPPPPPPPPPPPP", "Öğrenci.txt".encode(
 legacy_zip("mixeddir.zip", ["Resmi Yazılar/İzin Dilekçesi.docx", "Resmi Yazılar/Rapor – Ekim.docx"],
            utf8_names=("Resmi Yazılar/Rapor – Ekim.docx",))
 
+# case.zip: yalnızca büyük-küçük harfle ayrılan iki ad (Mac'in harf duyarsız diskinde çakışır)
+legacy_zip("case.zip", ["ÖDEV.txt", "ödev.txt"])
+# long.zip: Türkçe harfi çok, çok uzun adlar (7zz biçimi gerçek adla aynı karakter sayısında)
+legacy_zip("long.zip", ["ş" * 100 + ".txt", "Klasör" + "ğ" * 90 + "/iç.txt"])
+# comment.zip: açıklamasında EOCD imzası (PK\5\6) geçen Windows ZIP'i
+legacy_zip("comment.zip", ["Öğrenci.txt"])
+# Açıklama elle eklenir (zipfile "a" kipi adları yeniden kodlar ve sahte imzaya takılır)
+_c = b"PK\x05\x06" + b"\x00" * 30
+_d = bytearray(open("comment.zip", "rb").read())
+assert _d[-22:-18] == b"PK\x05\x06"
+struct.pack_into("<H", _d, len(_d) - 2, len(_c))
+open("comment.zip", "wb").write(bytes(_d) + _c)
+
 # Şifreli ve Deflate64 olanlar 7zz ile yapılıp adları yerinde değiştirilir
 work = "_yap"
 os.makedirs(work, exist_ok=True)

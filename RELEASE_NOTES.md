@@ -1,3 +1,11 @@
+## MacRAR 1.4.4.4 (yerel düzeltmeler)
+
+**Düzeltmeler** (Windows'ta oluşturulmuş, Türkçe adlı ZIP'ler)
+- "Yeniden Adlandır" ve "Atla" artık dosya dosya uygulanıyor: var olan klasörün içine giriliyor, yalnız çakışan dosya "ad_1.uzantı" olarak yazılıyor ya da atlanıyor (diğer arşivlerdeki gibi). Önceden klasörün tamamı "Klasör 2" olarak çıkıyor ya da hiç çıkmıyordu.
+- Yalnızca büyük-küçük harfle ayrılan iki dosya ("ÖDEV.txt" ve "ödev.txt") artık ikisi de doğru adla çıkıyor; ikincisi "_1" ekini alıyor. Önceden biri bozuk adla kalıyordu.
+- Açıklamasında ZIP imzası geçen ya da sonunda fazladan bayt olan ZIP'lerde de adlar düzeltiliyor.
+- Çok büyük (bozuk ya da kötü niyetli) merkez dizin değerinde arşiv belleğe okunmuyor.
+
 ## MacRAR 1.4.4.3 (yerel düzeltmeler)
 
 **Yeni**

@@ -15,7 +15,7 @@ func expect<T: Equatable>(_ actual: T, _ expected: T, _ label: String) {
 
 let workRoot = ProcessInfo.processInfo.environment["MACRAR_ITEST_DIR"]!
 var tmpCounter = 0
-/// build/itest/work altında yeni, boş bir klasör
+/// sınama çalışma klasörü (MACRAR_ITEST_DIR) altında yeni, boş bir klasör
 func tmpDir() -> String {
     tmpCounter += 1
     let p = (workRoot as NSString).appendingPathComponent("t\(tmpCounter)")
@@ -304,7 +304,7 @@ do {
     expect(RarResult(code: 0, output: "").hasWarnings, false, "noWarningsOnCleanRun")
 }
 
-// MARK: - Görev 7: RAR aracı yeniden kurulumu eskisini korusun (yalnız build/itest altında)
+// MARK: - Görev 7: RAR aracı yeniden kurulumu eskisini korusun (yalnız sınama çalışma klasörü altında)
 
 do {
     let d = tmpDir()
@@ -458,8 +458,7 @@ do {
 
 // MARK: - Türkçe ZIP adları (Windows CP857)
 
-let repoRoot = ((workRoot as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
-    .replacingOccurrences(of: "/build", with: "", options: .backwards)
+let repoRoot = ProcessInfo.processInfo.environment["MACRAR_REPO"]!
 /// tests/fixtures/make_legacy_zips.py ile Windows gibi CP857 adlı ZIP'ler üretir
 func makeLegacyZips(_ dir: String) {
     let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -566,18 +565,26 @@ do {
     expect(enc.ok, true, "encExtract ok")
     expect(nfcContents(d5), ["Açık.txt", "Gizli Not.txt"].sorted(), "encExtract")
 
+    // Kipler dosya dosya uygulanır (7zz -aou/-aos gibi): var olan klasöre girilir, yalnız çakışan dosya
+    // yeniden adlandırılır ("ad_1.uzantı") ya da atlanır
     let d6 = tmpDir()
     try! FileManager.default.createDirectory(atPath: d6 + "/Şube", withIntermediateDirectories: true)
     write(d6 + "/Şube/eski.txt", "eski")
+    write(d6 + "/Resmi Yazılar/İzin Dilekçesi.docx", "eski")
+    write(d6 + "/ascii.txt", "eski")
     let ren = legacyExtract(win, dest: d6, mode: .rename)
-    expect(nfcContents(d6).contains("Şube 2"), true, "modeRename")
+    expect(nfcContents(d6), ["Resmi Yazılar", "Şube", "ascii.txt", "ascii_1.txt", "Öğrenci Listesi Şubat.xlsx"].sorted(), "modeRenamePerFile")
     expect(nfcContents(d6 + "/Şube"), ["eski.txt"], "modeRename: old untouched")
-    expect(ren.moved.map { $0.precomposedStringWithCanonicalMapping }.contains("Şube 2"), true, "modeRename: moved name")
+    expect(nfcContents(d6 + "/Resmi Yazılar"), ["İzin Dilekçesi.docx", "İzin Dilekçesi_1.docx"].sorted(), "modeRenameInsideFolder")
+    expect((try? String(contentsOfFile: d6 + "/Resmi Yazılar/İzin Dilekçesi.docx", encoding: .utf8)), "eski", "modeRename: old file kept")
+    expect(ren.moved.map { $0.precomposedStringWithCanonicalMapping }.contains("ascii_1.txt"), true, "modeRename: moved name")
 
     let d7 = tmpDir()
     write(d7 + "/ascii.txt", "eski")
+    write(d7 + "/Resmi Yazılar/eski.txt", "eski")
     legacyExtract(win, dest: d7, mode: .skip)
     expect((try? String(contentsOfFile: d7 + "/ascii.txt", encoding: .utf8)), "eski", "modeSkip")
+    expect(nfcContents(d7 + "/Resmi Yazılar"), ["eski.txt", "İzin Dilekçesi.docx"].sorted(), "modeSkipEntersFolder")
 
     let d8 = tmpDir()
     write(d8 + "/Resmi Yazılar/eski.txt", "eski")
@@ -690,6 +697,67 @@ do {
     expect(mid.entries.contains { $0.name == "\u{EF99}\u{EFA7}renci Listesi \u{EF9E}ubat.xlsx" }, true, "addReplaceCancelKeepsOld")
     _ = runJobSync(seq[1])
     expect(listInfo(w + "/w.zip").entries.filter { $0.name == "Öğrenci Listesi Şubat.xlsx" }.count, 1, "addReplaceSequenceEndsWithOne")
+}
+
+// Ertelenen küçükler (Türkçe ZIP adları)
+do {
+    // Açıklamasında EOCD imzası geçen ZIP: gerçek EOCD, açıklama uzunluğu dosya sonuna denk gelen kayıttır
+    expect(LegacyZipNames.readCentralDirectory(fx + "/comment.zip")?.map(LegacyZipNames.decode), ["Öğrenci.txt"], "eocdCommentWithSignature")
+    expect(listInfo(fx + "/comment.zip").entries.map(\.name), ["Öğrenci.txt"], "eocdCommentListing")
+    // Sonda fazladan bayt da varsa: açıklaması dosya sonuna en çok yaklaşan kayıt gerçek EOCD'dir
+    let junk = tmpDir() + "/junk.zip"
+    var jd = try! Data(contentsOf: URL(fileURLWithPath: fx + "/comment.zip")); jd.append(contentsOf: [1, 2, 3, 4, 5])
+    try! jd.write(to: URL(fileURLWithPath: junk))
+    expect(LegacyZipNames.readCentralDirectory(junk)?.map(LegacyZipNames.decode), ["Öğrenci.txt"], "eocdCommentAndTrailingBytes")
+    // Merkez dizin üst sınırı: aşan arşivde düzeltme yapılmaz (belleğe okunmaz)
+    expect(LegacyZipNames.readCentralDirectory(fx + "/win.zip", maxDirectorySize: 10) == nil, true, "centralDirectoryCap")
+    expect(LegacyZipNames.readCentralDirectory(fx + "/win.zip") != nil, true, "centralDirectoryCap: default reads")
+
+    // Yalnızca büyük-küçük harfle ayrılan adlar: ikisi de doğru adla çıkar, ikincisi "_1" alır
+    let cz = listInfo(fx + "/case.zip")
+    expect(cz.legacyNames, true, "caseOnly: legacy")
+    let dc = tmpDir()
+    legacyExtract(cz, dest: dc)
+    let got = nfcContents(dc)
+    expect(got.count, 2, "caseOnly: both extracted")
+    expect(got.filter(LegacyZipNames.hasSevenZipBytes), [], "caseOnly: no 7zz names left")
+    expect(got.filter { $0.hasSuffix("_1.txt") }.count, 1, "caseOnly: second renamed")
+    let bodies = Set(got.compactMap { try? String(contentsOfFile: dc + "/" + $0, encoding: .utf8) })
+    expect(bodies, ["veri ÖDEV.txt", "veri ödev.txt"], "caseOnly: both contents kept")
+
+    // Çok uzun Türkçe adlar (100 "ş", 90 "ğ"): macOS diskleri adı karakterle sayar, sorunsuz çıkmalı
+    let dl = tmpDir()
+    legacyExtract(listInfo(fx + "/long.zip"), dest: dl)
+    expect(nfcContents(dl), [String(repeating: "ş", count: 100) + ".txt", "Klasör" + String(repeating: "ğ", count: 90)].sorted(), "longNames")
+    expect(nfcContents(dl + "/Klasör" + String(repeating: "ğ", count: 90)), ["iç.txt"], "longNames: nested")
+
+    // runLegacyExtract'in sonuç adımı: iptal ve yanlış şifrede hedefe hiçbir şey düşmez, geçici klasör silinir
+    func stagedRun(_ info: ArchiveInfo, password: String?) -> (RarResult, String, String) {
+        let dest = tmpDir()
+        let staging = CompressOptions.temporaryDirectory(near: dest + "/x")
+        let r = runJobSync(Ops.extractStages(info: info, names: nil, dest: staging, password: password, mode: .overwrite))
+        return (r, staging, dest)
+    }
+    let win = listInfo(fx + "/win.zip")
+    let (r1, s1, t1) = stagedRun(win, password: nil)
+    let cancelled = RarResult(code: r1.code, output: r1.output, cancelled: true)
+    if case .cancelled = Ops.concludeLegacyExtract(cancelled, staging: s1, dest: t1, mode: .rename, quarantine: nil, started: Date()) {} else { expect(false, true, "concludeCancelled") }
+    expect(FileManager.default.fileExists(atPath: s1), false, "concludeCancelled: staging removed")
+    expect(dirContents(t1), [], "concludeCancelled: dest untouched")
+
+    let enc = listInfo(fx + "/enc.zip")
+    let (r2, s2, t2) = stagedRun(enc, password: "yanlis")
+    expect(r2.wrongPassword, true, "concludeWrongPassword: detected")
+    if case .wrongPassword = Ops.concludeLegacyExtract(r2, staging: s2, dest: t2, mode: .rename, quarantine: nil, started: Date()) {} else { expect(false, true, "concludeWrongPassword") }
+    expect(FileManager.default.fileExists(atPath: s2), false, "concludeWrongPassword: staging removed")
+    expect(dirContents(t2), [], "concludeWrongPassword: unencrypted part not left in dest")
+
+    let (r3, s3, t3) = stagedRun(win, password: nil)
+    let failed = RarResult(code: 2, output: r3.output + "\nERROR: deneme")
+    if case .finished(let f) = Ops.concludeLegacyExtract(failed, staging: s3, dest: t3, mode: .rename, quarantine: nil, started: Date()) {
+        expect(f.failed, [], "concludePartial: moved")
+    } else { expect(false, true, "concludePartial") }
+    expect(nfcContents(t3).contains("Öğrenci Listesi Şubat.xlsx"), true, "concludePartial: extracted part placed")
 }
 
 // MARK: - Sonuç

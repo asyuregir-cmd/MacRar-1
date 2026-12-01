@@ -236,31 +236,28 @@ enum Ops {
         let started = Date()
         runJob(title: LF("Çıkartılıyor: %@", name(info.path)), stages: stages, host: host, totalFiles: count, stripPrefix: staging,
                displayName: LegacyZipNames.restore) { r in
-            if r.cancelled {
-                try? FileManager.default.removeItem(atPath: staging)
-                completion(false, password); return
-            }
-            if r.wrongPassword {
-                try? FileManager.default.removeItem(atPath: staging)
-                guard let pw = Dialogs.askPassword(archiveName: name(info.path), wrong: true) else { completion(false, password); return }
-                runLegacyExtract(info: info, names: names, dest: dest, password: pw, mode: mode, host: host, count: count, quiet: quiet, completion: completion)
-                return
-            }
-            // Başarılı ya da yarım: çıkanlar doğru adlarla hedefe taşınır (7zz'nin hedefe doğrudan yazdığı normal yoldaki gibi)
             DispatchQueue.global(qos: .userInitiated).async {
-                let done = finishLegacyExtract(staging: staging, dest: dest, mode: mode, quarantine: quarantine, started: started)
+                let outcome = concludeLegacyExtract(r, staging: staging, dest: dest, mode: mode, quarantine: quarantine, started: started)
                 DispatchQueue.main.async {
-                    if !done.failed.isEmpty {
-                        Dialogs.error(L("Bazı öğeler hedefe taşınamadı"),
-                                      LF("Şu öğeler hedef klasöre yazılamadı:\n%@\n\nÇıkartılan hâlleri şu klasörde duruyor:\n%@",
-                                         done.failed.prefix(10).joined(separator: "\n"), done.keptStaging ?? ""))
+                    switch outcome {
+                    case .cancelled:
+                        completion(false, password)
+                    case .wrongPassword:
+                        guard let pw = Dialogs.askPassword(archiveName: name(info.path), wrong: true) else { completion(false, password); return }
+                        runLegacyExtract(info: info, names: names, dest: dest, password: pw, mode: mode, host: host, count: count, quiet: quiet, completion: completion)
+                    case .finished(let done):
+                        if !done.failed.isEmpty {
+                            Dialogs.error(L("Bazı öğeler hedefe taşınamadı"),
+                                          LF("Şu öğeler hedef klasöre yazılamadı:\n%@\n\nÇıkartılan hâlleri şu klasörde duruyor:\n%@",
+                                             done.failed.prefix(10).joined(separator: "\n"), done.keptStaging ?? ""))
+                        }
+                        if !r.ok {
+                            Dialogs.error(L("Çıkartma başarısız"), r.errorSummary, details: r.output)
+                            completion(false, password); return
+                        }
+                        if r.code == 1, !quiet { Dialogs.info(L("Çıkartma uyarılarla tamamlandı"), r.errorSummary) }
+                        completion(true, password)
                     }
-                    if !r.ok {
-                        Dialogs.error(L("Çıkartma başarısız"), r.errorSummary, details: r.output)
-                        completion(false, password); return
-                    }
-                    if r.code == 1, !quiet { Dialogs.info(L("Çıkartma uyarılarla tamamlandı"), r.errorSummary) }
-                    completion(true, password)
                 }
             }
         }
@@ -273,6 +270,19 @@ enum Ops {
         var moved: [String] = []        // hedefe taşınan üst düzey öğelerin son adları
         var failed: [String] = []       // hedefe taşınamayanlar
         var keptStaging: String? = nil  // taşınamayan varsa geçici klasör silinmez, yolu burada
+    }
+
+    enum LegacyOutcome { case cancelled, wrongPassword, finished(LegacyFinish) }
+
+    /// 7zz işi bittikten sonraki adım. İptal ve yanlış şifrede geçici klasör silinir, hedefe hiçbir şey düşmez
+    /// (7zz şifresiz öğeleri çıkartmış olsa bile). Başarılı ya da yarım kalan çıkartmada çıkanlar doğru adlarla
+    /// hedefe taşınır (7zz'nin hedefe doğrudan yazdığı normal yoldaki gibi).
+    static func concludeLegacyExtract(_ r: RarResult, staging: String, dest: String, mode: OverwriteArg, quarantine: Data?, started: Date) -> LegacyOutcome {
+        if r.cancelled || r.wrongPassword {
+            try? FileManager.default.removeItem(atPath: staging)
+            return r.cancelled ? .cancelled : .wrongPassword
+        }
+        return .finished(finishLegacyExtract(staging: staging, dest: dest, mode: mode, quarantine: quarantine, started: started))
     }
 
     static func finishLegacyExtract(staging: String, dest: String, mode: OverwriteArg, quarantine: Data?, started: Date) -> LegacyFinish {
@@ -297,7 +307,7 @@ enum Ops {
     }
 
     /// Klasör ağacında, en derinden başlayarak, 7zz bayt karakterli adları doğru adlara çevirir.
-    /// Doğru adlı bir öğe zaten varsa o öğeye dokunulmaz (üzerine yazılmaz).
+    /// Doğru adlı bir öğe zaten varsa o öğeye dokunulmaz (üzerine yazılmaz): klasörse birleşir, değilse yeni ad alır.
     private static func restoreNames(in dir: String) {
         let fm = FileManager.default
         for name in rawContents(dir) {
@@ -307,18 +317,23 @@ enum Ops {
             let target = (dir as NSString).appendingPathComponent(LegacyZipNames.restore(name))
             if !entryExists(target) {
                 try? fm.moveItem(atPath: path, toPath: target)
-            } else if isDirectoryPath(path), !isSymlink(path), isDirectoryPath(target), !isSymlink(target) {
+            } else if isRealDirectory(path), isRealDirectory(target) {
                 // Eski kodlu klasör ile aynı adlı UTF-8 klasörü (sonradan eklenmiş dosyalar): tek klasörde birleşir
                 for child in rawContents(path) {
                     _ = place((path as NSString).appendingPathComponent(child), at: (target as NSString).appendingPathComponent(child), mode: .rename)
                 }
                 try? fm.removeItem(atPath: path)   // yalnız boşsa gider; taşınamayan kaldıysa yerinde kalır
+            } else {
+                // Yalnızca büyük-küçük harfle ayrılan iki ad ("ÖDEV.txt", "ödev.txt"): harf duyarsız diskte aynı
+                // yer. 7zz'nin yeniden adlandırma kipi gibi ikincisi "_1" eki alır; bozuk adla kalmaz.
+                try? fm.moveItem(atPath: path, toPath: renamedPath(target))
             }
         }
     }
 
-    /// Öğeyi hedefe koyar: hedef yoksa taşır; varsa üzerine yaz (dosya değişir, klasör birleşir),
-    /// yeniden adlandır (" 2" eki) ya da atla. Dönüş: öğenin son yolu, atlandıysa nil.
+    /// Öğeyi hedefe koyar: hedef yoksa taşır. Klasör var olan bir klasöre denk gelirse içine girilir ve kip her
+    /// öğeye ayrı uygulanır (7zz -aoa/-aou/-aos gibi). Çakışan dosya: üzerine yaz, yeniden adlandır ("ad_1.uzantı",
+    /// 7zz'nin verdiği ad) ya da atla.
     private enum Placement { case placed(String), skipped, failed }
 
     private static func place(_ src: String, at dst: String, mode: OverwriteArg) -> Placement {
@@ -327,29 +342,44 @@ enum Ops {
             (try? fm.moveItem(atPath: src, toPath: target)) != nil ? .placed(target) : .failed
         }
         guard entryExists(dst) else { return move(to: dst) }
+        if isRealDirectory(src), isRealDirectory(dst) {
+            var anyFailed = false
+            for child in rawContents(src) {
+                if case .failed = place((src as NSString).appendingPathComponent(child), at: (dst as NSString).appendingPathComponent(child), mode: mode) {
+                    anyFailed = true
+                }
+            }
+            return anyFailed ? .failed : .placed(dst)
+        }
         switch mode {
         case .skip:
             return .skipped
         case .rename:
-            return move(to: uniquePath(dst))
+            return move(to: renamedPath(dst))
         case .overwrite:
-            if isDirectoryPath(src), !isSymlink(src), isDirectoryPath(dst), !isSymlink(dst) {
-                var anyFailed = false
-                for child in rawContents(src) {
-                    if case .failed = place((src as NSString).appendingPathComponent(child), at: (dst as NSString).appendingPathComponent(child), mode: .overwrite) {
-                        anyFailed = true
-                    }
-                }
-                return anyFailed ? .failed : .placed(dst)
-            }
             // Dosya: önce yenisi yerine konur, eski ancak bu başarılıysa gider (yarıda kalırsa eski korunur)
-            if !isDirectoryPath(dst) || isSymlink(dst), !isDirectoryPath(src) {
+            if !isRealDirectory(dst), !isDirectoryPath(src) {
                 return (try? fm.replaceItemAt(URL(fileURLWithPath: dst), withItemAt: URL(fileURLWithPath: src))) != nil ? .placed(dst) : .failed
             }
             guard (try? fm.removeItem(atPath: dst)) != nil else { return .failed }
             return move(to: dst)
         }
     }
+
+    /// 7zz'nin yeniden adlandırma kipindeki ad: "ad_1.uzantı", "ad_2.uzantı"… (boş olan ilk ad)
+    static func renamedPath(_ path: String) -> String {
+        let ns = path as NSString
+        let dir = ns.deletingLastPathComponent, ext = ns.pathExtension
+        let base = (ns.deletingPathExtension as NSString).lastPathComponent
+        var i = 1
+        while true {
+            let candidate = (dir as NSString).appendingPathComponent(ext.isEmpty ? "\(base)_\(i)" : "\(base)_\(i).\(ext)")
+            if !entryExists(candidate) { return candidate }
+            i += 1
+        }
+    }
+
+    private static func isRealDirectory(_ path: String) -> Bool { isDirectoryPath(path) && !isSymlink(path) }
 
     /// readdir ile klasör içeriği ("._" dosyaları dahil; FileManager bunları gizler)
     private static func rawContents(_ path: String) -> [String] {
