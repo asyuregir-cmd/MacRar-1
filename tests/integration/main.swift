@@ -591,6 +591,27 @@ do {
     expect(Quarantine.value(of: d9 + "/Resmi Yazılar/İzin Dilekçesi.docx") != nil, true, "legacyQuarantineApplied: nested")
 }
 
+// Task 4: arayüz yolları — çakışma sorusu ve yerel yollar doğru adlarla
+do {
+    let win = listInfo(fx + "/win.zip")
+    let tree = Node.buildTree(win.entries)
+    let nodes = tree.children
+    expect(Set(Ops.topLevelNames(info: win, names: nodes.map(\.path))), Set(["Resmi Yazılar", "Şube", "ascii.txt", "Öğrenci Listesi Şubat.xlsx"]), "conflictTopsDecoded")
+    let file = nodes.first { $0.name == "Öğrenci Listesi Şubat.xlsx" }!
+    let tmp = tmpDir()
+    legacyExtract(win, names: [file.path], dest: tmp)
+    expect(FileManager.default.fileExists(atPath: (tmp as NSString).appendingPathComponent(file.localPath)), true, "localPathUsesDecodedKey")
+    // ./ önekli tar'da (normal arşiv) yerel yol eskisi gibi dosyayı bulur
+    let d = tmpDir()
+    write(d + "/dir/a.txt", "a")
+    shell("cd '\(d)' && /usr/bin/tar -cf dot.tar ./dir")
+    let dot = listInfo(d + "/dot.tar")
+    let a = Node.buildTree(dot.entries).children.first!.children.first!
+    let t2 = tmpDir()
+    _ = runJobSync(Ops.extractStages(info: dot, names: [a.path], dest: t2, password: nil, mode: .rename))
+    expect(FileManager.default.fileExists(atPath: (t2 as NSString).appendingPathComponent(a.localPath)), true, "normalArchiveKeyEqualsPath")
+}
+
 // MARK: - Sonuç
 
 if failures > 0 {

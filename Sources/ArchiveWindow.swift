@@ -45,6 +45,9 @@ final class Node: NSObject {
         self.name = name; self.path = path; self.isDir = isDir
     }
 
+    /// Çıkartılan öğenin hedef klasöre göre yerel yolu (Aç, Göz At, sürükle bunu kullanır)
+    var localPath: String { key }   // doğru (Türkçe) ad; normal arşivlerde ham yolla aynı dosya ("./" atılmış)
+
     /// .app gibi paket klasörü: Finder'daki gibi tek öğe olarak gösterilir, içi açılmaz (çıkartma/silme yine tüm paketi kapsar)
     var isBundle: Bool { isDir && ArchivePath.isBundleName(name) }
     /// Ağaçta genişletilebilir mi?
@@ -559,7 +562,7 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate, NSMen
         Ops.extract(info: info, names: [n.path], dest: tmp, password: password, host: window, quiet: true) { [weak self] ok, pw in
             self?.password = pw ?? self?.password
             guard ok else { return }
-            let target = (tmp as NSString).appendingPathComponent(n.path)
+            let target = (tmp as NSString).appendingPathComponent(n.localPath)
             NSWorkspace.shared.open(URL(fileURLWithPath: target))
         }
     }
@@ -587,7 +590,7 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate, NSMen
             guard let self else { return }
             self.password = pw ?? self.password
             guard ok else { return }
-            self.previewURLs = files.map { URL(fileURLWithPath: (tmp as NSString).appendingPathComponent($0.path)) }
+            self.previewURLs = files.map { URL(fileURLWithPath: (tmp as NSString).appendingPathComponent($0.localPath)) }
             completion()
         }
     }
@@ -868,7 +871,7 @@ extension ArchiveWindowController: NSFilePromiseProviderDelegate {
             func moveIntoPlace() {
                 guard let tmp = dragTempDir else { error = CocoaError(.fileNoSuchFile); sem.signal(); return }
                 do {
-                    let src = URL(fileURLWithPath: (tmp as NSString).appendingPathComponent(node.path))
+                    let src = URL(fileURLWithPath: (tmp as NSString).appendingPathComponent(node.localPath))
                     if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
                     try FileManager.default.moveItem(at: src, to: url)
                 } catch let e { error = e }

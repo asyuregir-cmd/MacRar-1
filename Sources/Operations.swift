@@ -7,6 +7,7 @@ enum Ops {
 
     static func runJob(title: String, stages: [Stage], cwd: String? = nil,
                        host: NSWindow?, totalFiles: Int?, stripPrefix: String? = nil,
+                       displayName: ((String) -> String)? = nil,
                        completion: @escaping (RarResult) -> Void) {
         let panel = ProgressPanel(title: title)
         panel.stripPrefix = stripPrefix
@@ -17,7 +18,7 @@ enum Ops {
         job.onEvent = { ev in
             switch ev {
             case .file(let name):
-                panel.setFile(name)
+                panel.setFile(displayName?(name) ?? name)
                 if name != lastName {
                     lastName = name
                     fileIndex += 1
@@ -154,6 +155,10 @@ enum Ops {
 
     private static func runExtract(info: ArchiveInfo, names: [String]?, dest: String, password: String?, mode: OverwriteArg,
                                    host: NSWindow?, count: Int?, quiet: Bool, completion: @escaping (Bool, String?) -> Void) {
+        if info.legacyNames {
+            runLegacyExtract(info: info, names: names, dest: dest, password: password, mode: mode, host: host, count: count, quiet: quiet, completion: completion)
+            return
+        }
         let stages = extractStages(info: info, names: names, dest: dest, password: password, mode: mode)
         let quarantine = Quarantine.value(of: info.path)
         let started = Date()
@@ -186,6 +191,41 @@ enum Ops {
     }
 
     // MARK: Windows ZIP'lerinde Türkçe adlar
+
+    /// Windows ZIP'i (CP857 adlar): 7zz hedefle aynı diskteki geçici klasöre çıkartır, adlar Türkçe'ye çevrilip
+    /// kipe göre hedefe taşınır. İptal ya da yanlış şifrede hedefe hiçbir şey düşmez.
+    private static func runLegacyExtract(info: ArchiveInfo, names: [String]?, dest: String, password: String?, mode: OverwriteArg,
+                                         host: NSWindow?, count: Int?, quiet: Bool, completion: @escaping (Bool, String?) -> Void) {
+        let staging = CompressOptions.temporaryDirectory(near: dest)
+        let stages = extractStages(info: info, names: names, dest: staging, password: password, mode: .overwrite)
+        let quarantine = Quarantine.value(of: info.path)
+        let started = Date()
+        runJob(title: LF("Çıkartılıyor: %@", name(info.path)), stages: stages, host: host, totalFiles: count, stripPrefix: staging,
+               displayName: LegacyZipNames.restore) { r in
+            if r.cancelled {
+                try? FileManager.default.removeItem(atPath: staging)
+                completion(false, password); return
+            }
+            if r.wrongPassword {
+                try? FileManager.default.removeItem(atPath: staging)
+                guard let pw = Dialogs.askPassword(archiveName: name(info.path), wrong: true) else { completion(false, password); return }
+                runLegacyExtract(info: info, names: names, dest: dest, password: pw, mode: mode, host: host, count: count, quiet: quiet, completion: completion)
+                return
+            }
+            // Başarılı ya da yarım: çıkanlar doğru adlarla hedefe taşınır (7zz'nin hedefe doğrudan yazdığı normal yoldaki gibi)
+            DispatchQueue.global(qos: .userInitiated).async {
+                _ = finishLegacyExtract(staging: staging, dest: dest, mode: mode, quarantine: quarantine, started: started)
+                DispatchQueue.main.async {
+                    if !r.ok {
+                        Dialogs.error(L("Çıkartma başarısız"), r.errorSummary, details: r.output)
+                        completion(false, password); return
+                    }
+                    if r.code == 1, !quiet { Dialogs.info(L("Çıkartma uyarılarla tamamlandı"), r.errorSummary) }
+                    completion(true, password)
+                }
+            }
+        }
+    }
 
     /// 7zz'nin geçici klasöre çıkarttığı Windows ZIP öğelerini tamamlar: adlardaki 7zz bayt karakterlerini
     /// (U+EF80…U+EFFF) doğru Türkçe adlara çevirir, karantinayı uygular, üst düzey öğeleri kipe göre hedefe
@@ -497,8 +537,10 @@ enum Ops {
         guard let names else { return info.topLevelNames }
         var seen = Set<String>()
         return names.compactMap { n in
-            guard let t = ArchivePath.topLevel(n), seen.insert(t).inserted else { return nil }
-            return t
+            // Windows ZIP'lerinde seçim 7zz adlarıyladır; hedefte doğru (Türkçe) adlar aranır
+            guard var t = ArchivePath.topLevel(n) else { return nil }
+            if info.legacyNames { t = LegacyZipNames.restore(t) }
+            return seen.insert(t).inserted ? t : nil
         }
     }
 
