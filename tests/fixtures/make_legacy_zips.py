@@ -92,6 +92,8 @@ open("dup.zip", "wb").write(_d.replace(b"PPPPPPPPPPPPP", "Öğrenci.txt".encode(
 legacy_zip("mixeddir.zip", ["Resmi Yazılar/İzin Dilekçesi.docx", "Resmi Yazılar/Rapor – Ekim.docx"],
            utf8_names=("Resmi Yazılar/Rapor – Ekim.docx",))
 
+# utfsel.zip: UTF-8 bayraklı Türkçe adlar ve başında boşluk olan ASCII ad (seçerek çıkartma/silme)
+legacy_zip("utfsel.zip", [" lead.txt", "Şube Listesi.txt", "düz.txt", "Klasör/İçerik.txt"], utf8=True)
 # case.zip: yalnızca büyük-küçük harfle ayrılan iki ad (Mac'in harf duyarsız diskinde çakışır)
 legacy_zip("case.zip", ["ÖDEV.txt", "ödev.txt"])
 # long.zip: Türkçe harfi çok, çok uzun adlar (7zz biçimi gerçek adla aynı karakter sayısında)

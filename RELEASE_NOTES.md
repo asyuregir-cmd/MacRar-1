@@ -1,3 +1,9 @@
+## MacRAR 1.4.4.5 (yerel düzeltmeler)
+
+**Düzeltmeler**
+- Adında Türkçe harf (Ş, Ç, Ğ, İ, Ö, Ü) olan dosyaya çift tıklayınca hiçbir şey olmuyordu; Göz At, Finder'a sürükleme, seçileni çıkartma ve silme de bu dosyalarda çalışmıyordu. macOS komut satırına verilen adlardaki Türkçe harfleri ayrıştırdığı için 7zz dosyayı arşivde bulamıyordu. Seçilen adlar artık 7zz'ye UTF-8 liste dosyasıyla veriliyor (yazarın 1.4.4 sürümünde de vardı).
+- Açılmak istenen dosya herhangi bir nedenle çıkartılamazsa artık sessiz kalınmıyor, uyarı gösteriliyor.
+
 ## MacRAR 1.4.4.4 (yerel düzeltmeler)
 
 **Düzeltmeler** (Windows'ta oluşturulmuş, Türkçe adlı ZIP'ler)

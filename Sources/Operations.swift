@@ -114,14 +114,16 @@ enum Ops {
         } else {
             skipMetadata = skipMetadataArgs
         }
+        // Seçilen adlar liste dosyasıyla (Türkçe harfler komut satırında ayrışıp eşleşmiyor; bkz. nameListArgs)
+        let sel = names.map(ToolArgs.nameListArgs) ?? (switches: [], positional: [])
         if info.tarCompressed {
-            var inner = ["x", "-si", "-ttar", "-y", "-bb1", ow, "-o" + dest] + skipMetadata
-            if let names { inner += ["--"] + names }
+            var inner = ToolArgs.uniqued(["x", "-si", "-ttar", "-y", "-bb1", ow, "-o" + dest] + skipMetadata + sel.switches)
+            if names != nil { inner += ["--"] + sel.positional }
             return [(.sevenZip, ["x", "-so", RarRunner.passwordArg7z(password), "--", info.path]),
                     (.sevenZip, inner)]
         }
-        var args = ["x", "-y", "-bsp1", "-bb1", ow, RarRunner.passwordArg7z(password), "-o" + dest] + skipMetadata + ["--", info.path]
-        if let names { args += names }
+        let args = ToolArgs.uniqued(["x", "-y", "-bsp1", "-bb1", ow, RarRunner.passwordArg7z(password), "-o" + dest] + skipMetadata + sel.switches)
+            + ["--", info.path] + sel.positional
         return [(.sevenZip, args)]
     }
 
@@ -634,7 +636,9 @@ enum Ops {
         case .rar:
             return [(.rar, ["d", "-y"] + RarRunner.rarPasswordArgs(pw) + ["--", info.path] + names)]
         case .other:
-            return [(.sevenZip, ["d", "-y", "-bsp1", "-bb1", ToolArgs.literalNames] + ToolArgs.updatePassword7z(pw) + ["--", info.path] + names)]
+            let sel = ToolArgs.nameListArgs(names)
+            return [(.sevenZip, ["d", "-y", "-bsp1", "-bb1", ToolArgs.literalNames] + ToolArgs.updatePassword7z(pw) + sel.switches
+                                + ["--", info.path] + sel.positional)]
         }
     }
 

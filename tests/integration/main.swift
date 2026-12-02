@@ -452,7 +452,10 @@ do {
     let arc = d + "/tr.zip"
     make7z(["a", "-y", "-spd", arc, "ç?ğ"], cwd: d)
     let dest = tmpDir()
-    expect(runJobSync(Ops.extractStages(info: listInfo(arc), names: ["ç?ğ"], dest: dest, password: nil, mode: .rename)).ok, true, "literalExcludeTurkish ok")
+    // Uygulamadaki gibi ad listelemeden (ağaçtan) alınır: make7z Process ile çalıştığından arşivdeki ad NFD
+    let trInfo = listInfo(arc)
+    let trDir = Node.buildTree(trInfo.entries).children.first!.path
+    expect(runJobSync(Ops.extractStages(info: trInfo, names: [trDir], dest: dest, password: nil, mode: .rename)).ok, true, "literalExcludeTurkish ok")
     expect(dirContents(dest + "/ç?ğ"), ["x.txt"], "literalExcludeTurkishSkipsMetadata")
 }
 
@@ -758,6 +761,40 @@ do {
         expect(f.failed, [], "concludePartial: moved")
     } else { expect(false, true, "concludePartial") }
     expect(nfcContents(t3).contains("Öğrenci Listesi Şubat.xlsx"), true, "concludePartial: extracted part placed")
+}
+
+// Process argümanları ayrıştırır ("Ş" → "S" + U+0327): Türkçe adlı seçim 7zz'de "No files to process" olmasın
+do {
+    let u = listInfo(fx + "/utfsel.zip")
+    expect(u.legacyNames, false, "utfsel: not legacy")
+    func sel(_ names: [String]) -> [String] {
+        let d = tmpDir()
+        _ = runJobSync(Ops.extractStages(info: u, names: names, dest: d, password: nil, mode: .rename))
+        let fm = FileManager.default
+        return (fm.enumerator(atPath: d)?.allObjects as? [String] ?? []).map { $0.precomposedStringWithCanonicalMapping }.sorted()
+    }
+    expect(sel(["Şube Listesi.txt"]), ["Şube Listesi.txt"], "selectTurkishUtf8Name")
+    expect(sel(["Klasör/İçerik.txt"]), ["Klasör", "Klasör/İçerik.txt"], "selectTurkishNestedPath")
+    expect(sel(["Klasör"]), ["Klasör", "Klasör/İçerik.txt"], "selectTurkishFolder")
+    expect(sel([" lead.txt", "düz.txt"]), [" lead.txt", "düz.txt"], "selectAsciiSpaceAndTurkish")
+    expect(sel(["Şube Listesi.txt", "*"]).contains("Şube Listesi.txt"), true, "selectTurkishWithWildcardName")
+
+    let w = tmpDir()
+    try! FileManager.default.copyItem(atPath: fx + "/utfsel.zip", toPath: w + "/u.zip")
+    let del = runJobSync(Ops.deleteStages(info: listInfo(w + "/u.zip"), names: ["Şube Listesi.txt"], password: nil))
+    expect(del.ok, true, "deleteTurkishName: ok")
+    expect(names(w + "/u.zip").map { $0.precomposedStringWithCanonicalMapping }, [" lead.txt", "Klasör/İçerik.txt", "düz.txt"].sorted(), "deleteTurkishName")
+
+    // tar.gz: iç aşamada da. Ad NFC olmalı: Swift write() ve shell() komutu da Process/Foundation üzerinden
+    // ayrıştığından tar Python ile, adı ASCII kaçış dizileriyle yazılarak üretilir.
+    let t = tmpDir()
+    shell("cd '\(t)' && /usr/bin/python3 -I -c 'import tarfile,io\nwith tarfile.open(\"t.tar.gz\",\"w:gz\") as z:\n for n in [\"\\u00d6\\u011frenci Notu.txt\",\"di\\u011fer.txt\"]:\n  i=tarfile.TarInfo(n); i.size=3; z.addfile(i, io.BytesIO(b\"not\"))'")
+    let tg = listInfo(t + "/t.tar.gz")
+    expect(tg.entries.map { Array($0.name.utf8).count }.sorted(), [10, 18], "tarFixtureIsNFC")
+    let node = Node.buildTree(tg.entries).children.first { $0.name.precomposedStringWithCanonicalMapping == "Öğrenci Notu.txt" }
+    let td = tmpDir()
+    if let node { _ = runJobSync(Ops.extractStages(info: tg, names: [node.path], dest: td, password: nil, mode: .rename)) }
+    expect(dirContents(td).map { $0.precomposedStringWithCanonicalMapping }, ["Öğrenci Notu.txt"], "selectTurkishInTarGz")
 }
 
 // MARK: - Sonuç

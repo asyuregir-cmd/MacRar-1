@@ -568,6 +568,11 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate, NSMen
             self?.password = pw ?? self?.password
             guard ok else { return }
             let target = (tmp as NSString).appendingPathComponent(n.localPath)
+            // 7zz adı bulamazsa ("No files to process") iş yine başarılı biter; sessiz kalmak yerine söylenir
+            guard FileManager.default.fileExists(atPath: target) else {
+                Dialogs.error(L("Dosya açılamadı"), LF("“%@” arşivden çıkartılamadı.", n.name))
+                return
+            }
             NSWorkspace.shared.open(URL(fileURLWithPath: target))
         }
     }

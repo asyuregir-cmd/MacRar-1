@@ -31,6 +31,7 @@ enum L10n {
         "Sıkıştırılıyor": "Compressing", "Paketleniyor": "Packing",
         // İşlem sonuçları
         "Arşiv açılamadı": "Could not open archive", "\"%@\" desteklenen bir arşiv değil.": "\"%@\" is not a supported archive.",
+        "Dosya açılamadı": "Could not open the file", "“%@” arşivden çıkartılamadı.": "“%@” could not be extracted from the archive.",
         "Çıkartma başarısız": "Extraction failed", "Çıkartma uyarılarla tamamlandı": "Extraction finished with warnings",
         "Sıkıştırma uyarılarla tamamlandı": "Compression finished with warnings",
         "Sıkıştırma tamamlandı": "Compression finished",
