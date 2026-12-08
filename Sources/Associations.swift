@@ -16,9 +16,9 @@ enum Associations {
             Group(title: "RAR", exts: ["rar"], defaultOn: true, warning: nil),
             Group(title: "ZIP", exts: ["zip"], defaultOn: true, warning: nil),
             Group(title: "7z", exts: ["7z"], defaultOn: true, warning: nil),
-            Group(title: "GZ, TAR.GZ", exts: ["gz"], defaultOn: true, warning: nil),
+            Group(title: "GZ, TAR.GZ", exts: ["gz", "tgz"], defaultOn: true, warning: nil),
             Group(title: L("Diğer arşivler: TAR, TGZ, BZ2, XZ, ZST, ZIPX, CAB, LZH, ARJ, CPIO…"),
-                  exts: ["tar", "tgz", "bz2", "tbz2", "xz", "txz", "zst", "lz4", "lzma", "zipx", "cab", "lzh", "lha", "arj", "cpio", "z"], defaultOn: false, warning: nil),
+                  exts: ["tar", "bz2", "tbz2", "xz", "txz", "zst", "lz4", "lzma", "zipx", "cab", "lzh", "lha", "arj", "cpio", "z"], defaultOn: false, warning: nil),
             Group(title: L("Disk görüntüleri: ISO, DMG, VHD, VMDK"), exts: ["iso", "dmg", "vhd", "vmdk"], defaultOn: false,
                   warning: L("Önerilmez: çift tıklayınca disk bağlanmaz, arşiv gibi açılır.")),
             Group(title: L("Paketler: PKG, JAR, APK, DEB, RPM, MSI"), exts: ["pkg", "jar", "apk", "deb", "rpm", "msi"], defaultOn: false,
@@ -40,7 +40,14 @@ enum Associations {
     static func types(for exts: [String]) -> [UTType] {
         var seen = Set<String>(); var out: [UTType] = []
         for e in exts {
-            let t: UTType? = e == "rar" ? (UTType("com.rarlab.rar-archive") ?? UTType(filenameExtension: e)) : UTType(filenameExtension: e)
+            let t: UTType?
+            switch e {
+            case "rar": t = UTType("com.rarlab.rar-archive") ?? UTType(filenameExtension: e)
+            case "7z": t = UTType("org.7-zip.7-zip-archive") ?? UTType(filenameExtension: e)
+            case "tgz": t = UTType("org.gnu.gnu-zip-tar-archive") ?? UTType(filenameExtension: e)
+            case "cab": t = UTType("com.microsoft.cab-archive") ?? UTType(filenameExtension: e)
+            default: t = UTType(filenameExtension: e)
+            }
             if let t, !t.identifier.hasPrefix("dyn."), seen.insert(t.identifier).inserted { out.append(t) }
         }
         return out
@@ -50,7 +57,8 @@ enum Associations {
     static func currentHandler(for exts: [String]) -> String {
         guard let t = types(for: exts).first, let url = NSWorkspace.shared.urlForApplication(toOpen: t) else { return L("yok") }
         if url.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL { return AppInfo.name }
-        return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+        let name = FileManager.default.displayName(atPath: url.path)
+        return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
     }
 
     /// Bu tür MacRAR'a verilmeden önceki uygulama; kayıt yoksa türü açabilen sistem uygulaması, o da yoksa ilk aday

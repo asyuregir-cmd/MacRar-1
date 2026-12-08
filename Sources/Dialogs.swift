@@ -534,7 +534,12 @@ struct CompressOptions {
             // Kaynaklar burada silinmez (-sdel yok): 2. adım iptal edilir/başarısız olursa geçici tar da silinir
             // ve hiçbir şey kalmazdı. Silme, Ops.compress'te tüm adımlar bitince yapılır.
             let tmpDir = Self.temporaryDirectory(near: archivePath)
-            let base = (((archivePath as NSString).lastPathComponent as NSString).deletingPathExtension as NSString).deletingPathExtension
+            let fileName = (archivePath as NSString).lastPathComponent
+            let lowerName = fileName.lowercased()
+            var base = fileName
+            for suf in [".tar.gz", ".tar.xz", ".tar.bz2", ".tgz", ".txz", ".tbz2", ".tbz"] {
+                if lowerName.hasSuffix(suf) { base = String(fileName.dropLast(suf.count)); break }
+            }
             let tmpTar = (tmpDir as NSString).appendingPathComponent((base.isEmpty ? "arsiv" : base) + ".tar")
             let step1 = ["a", "-y", "-bsp1", "-bb1", ToolArgs.literalNames, "-ttar"]
             let step2 = ["a", "-y", "-bsp1", "-bb1", "-t\(outer)", "-mx=\(mx)", "--", archivePath, tmpTar]
@@ -543,6 +548,18 @@ struct CompressOptions {
                 Step(title: L("Sıkıştırılıyor"), tool: .sevenZip, args: step2, cleanup: { try? FileManager.default.removeItem(atPath: tmpDir) }),
             ]
         }
+    }
+
+    /// Parçalara bölme açıksa oluşacak ilk parça dosyasının yolu (çakışma denetimi için)
+    var firstVolumePath: String? {
+        guard let v = volumeSize, !v.isEmpty, format.supportsVolumes else { return nil }
+        if format.isRar {
+            let ns = archivePath as NSString
+            let stem = ns.deletingPathExtension
+            let ext = ns.pathExtension.isEmpty ? "rar" : ns.pathExtension
+            return "\(stem).part1.\(ext)"
+        }
+        return archivePath + ".001"
     }
 
     /// Sıkıştırma tamamen başarıyla bittikten sonra Çöp'e taşınacak kaynaklar
@@ -572,7 +589,14 @@ struct CompressOptions {
     }
 
     func archiveIsInsideSource(items: [String]) -> Bool {
-        items.contains { archivePath.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }
+        let arc = URL(fileURLWithPath: archivePath).standardizedFileURL.resolvingSymlinksInPath().path
+            .precomposedStringWithCanonicalMapping.lowercased()
+        return items.contains { item in
+            let src = URL(fileURLWithPath: item).standardizedFileURL.resolvingSymlinksInPath().path
+                .precomposedStringWithCanonicalMapping.lowercased()
+            let prefix = src.hasSuffix("/") ? src : src + "/"
+            return arc.hasPrefix(prefix)
+        }
     }
 
     /// Ayarlardaki varsayılanlarla seçenek nesnesi
@@ -760,19 +784,36 @@ final class CompressDialog: NSWindowController, NSTextFieldDelegate {
     @objc private func browse() {
         let panel = NSSavePanel()
         panel.title = L("Arşivi Kaydet")
-        panel.nameFieldStringValue = (pathField.stringValue as NSString).lastPathComponent
-        panel.directoryURL = URL(fileURLWithPath: (pathField.stringValue as NSString).deletingLastPathComponent)
-        if panel.runModal() == .OK, let u = panel.url { pathField.stringValue = u.path }
+        let expanded = (pathField.stringValue as NSString).expandingTildeInPath
+        panel.nameFieldStringValue = (expanded as NSString).lastPathComponent
+        let dir = (expanded as NSString).deletingLastPathComponent
+        if !dir.isEmpty { panel.directoryURL = URL(fileURLWithPath: dir) }
+        if panel.runModal() == .OK, let u = panel.url {
+            pathField.stringValue = u.path
+            if let detected = ArchiveFormat.detect(fromPath: u.path),
+               let idx = ArchiveFormat.creatable.firstIndex(of: detected) {
+                formatPopup.selectItem(at: idx)
+                applyFormatRules()
+            }
+        }
     }
 
     @objc private func okPressed() {
-        var path = pathField.stringValue.trimmingCharacters(in: .whitespaces)
-        guard !path.isEmpty else { NSSound.beep(); return }
+        let rawPath = pathField.stringValue.trimmingCharacters(in: .whitespaces)
+        guard !rawPath.isEmpty else { NSSound.beep(); return }
+        var path = (rawPath as NSString).expandingTildeInPath
+        if !path.hasPrefix("/") { path = URL(fileURLWithPath: path).standardizedFileURL.path }
         let f = selectedFormat
         if ArchiveFormat.detect(fromPath: path) != f { path = f.replacingExtension(in: path) }
         if f.isRar, !RarTools.ensureAvailable() { return }
         if f.supportsPassword, pwField.stringValue != pw2Field.stringValue {
             Dialogs.error(L("Şifreler eşleşmiyor"), L("Her iki şifre alanına aynı şifreyi girin."))
+            return
+        }
+        let v = volumeField.stringValue.trimmingCharacters(in: .whitespaces)
+        if f.supportsVolumes, !v.isEmpty,
+           v.range(of: #"^[1-9]\d*[bBkKmMgG]?$"#, options: .regularExpression) == nil {
+            Dialogs.error(L("Geçersiz parça boyutu"), L("Parça boyutu örneğin 100M, 1G veya 700K biçiminde olmalıdır."))
             return
         }
         var o = options
@@ -785,13 +826,12 @@ final class CompressDialog: NSWindowController, NSTextFieldDelegate {
         o.recoveryRecord = f.supportsRecovery && rrBox.state == .on
         o.sfx = f.supportsSFX && sfxBox.state == .on
         o.deleteAfter = deleteBox.state == .on
-        let v = volumeField.stringValue.trimmingCharacters(in: .whitespaces)
         o.volumeSize = (f.supportsVolumes && !v.isEmpty) ? v : nil
-        // Son kullanılan ayarları hatırla
+        // Son kullanılan ayarları hatırla (yalnızca seçilen biçimin desteklediği alanlar)
         Prefs.defaultFormat = o.format
-        Prefs.defaultLevel = o.level
-        Prefs.solid = o.solid
-        Prefs.recoveryRecord = o.recoveryRecord
+        if f.supportsLevel { Prefs.defaultLevel = o.level }
+        if f.supportsSolid { Prefs.solid = o.solid }
+        if f.supportsRecovery { Prefs.recoveryRecord = o.recoveryRecord }
         result = o
         NSApp.stopModal(withCode: .OK)
     }

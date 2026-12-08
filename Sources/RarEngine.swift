@@ -265,12 +265,13 @@ enum RarRunner {
         for (i, st) in stages.enumerated() {
             let p = makeProcess(st.tool, st.args, cwd: cwd)
             if let prev = prevOut { p.standardInput = prev.fileHandleForReading }
+            var stageErr: Pipe? = nil
             if i < stages.count - 1 {
                 let out = Pipe()
                 p.standardOutput = out
                 let err = Pipe()
                 p.standardError = err
-                errors.collect(err)
+                stageErr = err
                 prevOut = out
             } else {
                 p.standardOutput = output
@@ -282,6 +283,7 @@ enum RarRunner {
                 reap(procs)
                 throw error
             }
+            if let err = stageErr { errors.collect(err) }
             // Bu aşamanın okuduğu ara boru: çocuk kendi kopyasını aldı, bu süreçteki uç kapatılır
             if i > 0, let consumed = p.standardInput as? FileHandle { try? consumed.close() }
             procs.append(p)
@@ -371,13 +373,15 @@ enum RarRunner {
         var block: [String: String] = [:]
         func flush() {
             defer { block = [:] }
-            guard let name = block["Path"], !name.isEmpty else { return }
-            order.append(name.hasSuffix("/") ? String(name.dropLast()) : name)
+            guard var name = block["Path"], !name.isEmpty else { return }
+            let rawName = name
+            while name.hasSuffix("/") { name.removeLast() }
+            order.append(name)
             // macOS üstverisi (__MACOSX, ._ad): Finder gibi gösterilmez, sayılmaz, çıkartılmaz
-            if ArchivePath.isAppleMetadata(name) { metadataNames.append(name); return }
+            if ArchivePath.isAppleMetadata(rawName) { metadataNames.append(rawName); return }
             let attrs = block["Attributes"] ?? ""
             let isDir = block["Folder"] == "+" || attrs.hasPrefix("D")
-            var e = ArchiveEntry(name: name.hasSuffix("/") ? String(name.dropLast()) : name, isDirectory: isDir)
+            var e = ArchiveEntry(name: name, isDirectory: isDir)
             e.size = Int64(block["Size"] ?? "") ?? 0
             e.packedSize = Int64(block["Packed Size"] ?? "") ?? 0
             if e.size > 0, e.packedSize > 0 { e.ratio = "\(Int(Double(e.packedSize) * 100 / Double(e.size)))%" }
@@ -389,13 +393,14 @@ enum RarRunner {
             entries.append(e)
         }
         for raw in entryLines {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty { flush(); continue }
+            let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
+            if line.trimmingCharacters(in: .whitespaces).isEmpty { flush(); continue }
             guard let r = line.range(of: " = ") else {
-                if line.hasSuffix(" =") { block[String(line.dropLast(2))] = "" }
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasSuffix(" =") { block[String(trimmed.dropLast(2))] = "" }
                 continue
             }
-            let key = String(line[..<r.lowerBound])
+            let key = String(line[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
             let value = String(line[r.upperBound...])
             if key == "Path", block["Path"] != nil { flush() }
             block[key] = value
@@ -436,9 +441,14 @@ final class RarJob {
     private var processes: [Process] = []
     private var monitoredTool: RarTool = .sevenZip
     private let queue = DispatchQueue(label: "macrar.job")
+    private let stateLock = NSLock()
     private var buffer = Data()
     private var output = ""
-    private(set) var cancelled = false
+    private var _cancelled = false
+    var cancelled: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return _cancelled
+    }
     var onEvent: ((Event) -> Void)?   // ana kuyrukta çağrılır
 
     private static let verbs = ["Extracting", "Adding", "Testing", "Updating", "Creating", "Deleting", "Compressing", "Fresh", "Calculating"]
@@ -460,26 +470,32 @@ final class RarJob {
         let handle = pipe.fileHandleForReading
         handle.readabilityHandler = { [weak self] h in
             let d = h.availableData
-            guard !d.isEmpty, let self else { return }
+            if d.isEmpty { h.readabilityHandler = nil; return }
+            guard let self else { h.readabilityHandler = nil; return }
             self.queue.async { self.consume(d) }
         }
         let finished = DispatchSemaphore(value: 0)   // terminationHandler, processes atanmadan çalışmasın
         let procs: [Process]
         do {
-            procs = try RarRunner.launch(stages, cwd: cwd, output: pipe, errors: errors) { [weak self] lastProc in
+            procs = try RarRunner.launch(stages, cwd: cwd, output: pipe, errors: errors) { lastProc in
                 lastProc.terminationHandler = { _ in
                     handle.readabilityHandler = nil
-                    let rest = handle.readDataToEndOfFile()
                     finished.wait()
-                    guard let self else { return }
                     self.queue.async {
+                        let rest = handle.readDataToEndOfFile()
                         self.consume(rest)
                         self.flushPartial()
+                        self.stateLock.lock()
+                        let currentProcs = self.processes
+                        let wasCancelled = self._cancelled
+                        self.processes = []
+                        self.stateLock.unlock()
                         // Önceki aşamalar kendiliğinden biter (veriyi bitirir ya da SIGPIPE alır); bitmeyen durdurulur.
                         // Çalışan süreçte terminationStatus okumak çöker; bu yüzden önce hepsi beklenir.
-                        RarRunner.reap(self.processes)
-                        let status = RarRunner.pipelineStatus(self.processes.map { ($0.terminationStatus, $0.terminationReason == .uncaughtSignal) })
-                        let result = RarResult(code: status, output: self.output + errors.text(), cancelled: self.cancelled)
+                        RarRunner.reap(currentProcs)
+                        let status = RarRunner.pipelineStatus(currentProcs.map { ($0.terminationStatus, $0.terminationReason == .uncaughtSignal) })
+                        let result = RarResult(code: status, output: self.output + errors.text(), cancelled: wasCancelled)
+                        self.onEvent = nil
                         DispatchQueue.main.async { completion(result) }
                     }
                 }
@@ -487,18 +503,35 @@ final class RarJob {
         } catch {
             handle.readabilityHandler = nil
             finished.signal()
+            self.onEvent = nil
             DispatchQueue.main.async {
                 completion(RarResult(code: -1, output: LF("Çalıştırılamadı: %@", error.localizedDescription)))
             }
             return
         }
+        stateLock.lock()
         processes = procs
+        let alreadyCancelled = _cancelled
+        stateLock.unlock()
         finished.signal()
+        if alreadyCancelled { terminateProcesses(procs) }
     }
 
     func cancel() {
-        cancelled = true
-        processes.forEach { if $0.isRunning { $0.terminate() } }
+        stateLock.lock()
+        _cancelled = true
+        let procs = processes
+        stateLock.unlock()
+        terminateProcesses(procs)
+    }
+
+    private func terminateProcesses(_ procs: [Process]) {
+        guard !procs.isEmpty else { return }
+        procs.forEach { if $0.isRunning { $0.terminate() } }
+        // 7zz SIGTERM'i yakalayıp beklerse 5 sn sonra SIGKILL ile durdur
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) {
+            for p in procs where p.isRunning { kill(p.processIdentifier, SIGKILL) }
+        }
     }
 
     private func consume(_ data: Data) {

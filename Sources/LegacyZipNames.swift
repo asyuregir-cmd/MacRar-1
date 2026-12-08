@@ -63,25 +63,39 @@ enum LegacyZipNames {
             let nameStart = p + 46, extraStart = nameStart + nameLen
             guard extraStart + extraLen + commentLen <= cd.count else { return nil }
             let name = Array(cd[nameStart..<extraStart])
-            let unicode = unicodePathField(Array(cd[extraStart..<(extraStart + extraLen)]))
+            let unicode = unicodePathField(Array(cd[extraStart..<(extraStart + extraLen)]), nameBytes: name)
             out.append(ZipCentralEntry(nameBytes: name, utf8Flag: flags & 0x0800 != 0, unicodePath: unicode, method: method))
             p = extraStart + extraLen + commentLen
         }
         return out
     }
 
-    /// 0x7075 ek alanı: sürüm (1) + ad CRC (4) + UTF-8 ad
-    private static func unicodePathField(_ extra: [UInt8]) -> String? {
+    /// 0x7075 ek alanı: sürüm (1) + ad CRC32 (4) + UTF-8 ad
+    private static func unicodePathField(_ extra: [UInt8], nameBytes: [UInt8]) -> String? {
         var p = 0
         while p + 4 <= extra.count {
             let id = u16(extra, p), len = Int(u16(extra, p + 2))
             guard p + 4 + len <= extra.count else { return nil }
-            if id == 0x7075, len > 5 {
-                return String(decoding: extra[(p + 9)..<(p + 4 + len)], as: UTF8.self)
+            if id == 0x7075, len > 5, extra[p + 4] == 1 {
+                let expectedCRC = u32(extra, p + 5)
+                if expectedCRC == crc32(nameBytes) {
+                    return String(decoding: extra[(p + 9)..<(p + 4 + len)], as: UTF8.self)
+                }
             }
             p += 4 + len
         }
         return nil
+    }
+
+    private static func crc32(_ bytes: [UInt8]) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for b in bytes {
+            crc ^= UInt32(b)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : (crc >> 1)
+            }
+        }
+        return ~crc
     }
 
     private static func u16(_ b: [UInt8], _ o: Int) -> UInt16 { UInt16(b[o]) | UInt16(b[o + 1]) << 8 }
@@ -92,8 +106,10 @@ enum LegacyZipNames {
     // MARK: Ad çözme
 
     /// Eski kodlu girdi: UTF-8 bayrağı kapalı, Unicode Path ek alanı yok, ad baytlarından biri ≥ 0x80
+    /// ve bayt dizisi geçerli UTF-8 değil (UTF-8 bayrağı unutulmuş arşivler CP857 sanılıp bozulmasın).
     static func isLegacy(_ e: ZipCentralEntry) -> Bool {
         !e.utf8Flag && e.unicodePath == nil && e.nameBytes.contains { $0 >= 0x80 }
+            && String(bytes: e.nameBytes, encoding: .utf8) == nil
     }
 
     /// Girdinin doğru adı (NFC, sondaki "/" atılmış, "\" → "/")

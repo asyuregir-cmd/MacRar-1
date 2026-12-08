@@ -4,28 +4,35 @@ import AppKit
 /// yer imi olarak saklanır. GitHub sürümünde her şey serbesttir, bu tür hiçbir şey sormaz.
 enum FolderAccess {
     private static let key = "FolderBookmarks"
-    private static var active: [URL] = []
+    private static var active: [(url: URL, data: Data)] = []
 
     /// Açılışta kayıtlı izinleri etkinleştir
     static func restore() {
         #if APPSTORE
         let datas = UserDefaults.standard.array(forKey: key) as? [Data] ?? []
         var keep: [Data] = []
+        var seen = Set<String>()
         for d in datas {
             var stale = false
             guard let url = try? URL(resolvingBookmarkData: d, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale) else { continue }
-            if url.startAccessingSecurityScopedResource() { active.append(url) }
+            let path = url.standardizedFileURL.path
+            guard seen.insert(path).inserted else { continue }
+            let saved: Data
             if stale, let fresh = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
-                keep.append(fresh)
+                saved = fresh
             } else {
-                keep.append(d)
+                saved = d
+            }
+            if url.startAccessingSecurityScopedResource() {
+                active.append((url, saved))
+                keep.append(saved)
             }
         }
         UserDefaults.standard.set(keep, forKey: key)
         #endif
     }
 
-    static var grantedFolders: [String] { active.map { $0.path } }
+    static var grantedFolders: [String] { active.map { $0.url.path } }
 
     static func existingAncestor(of path: String) -> String {
         var p = path
@@ -38,10 +45,7 @@ enum FolderAccess {
     }
 
     static func canWrite(_ dir: String) -> Bool {
-        let probe = (dir as NSString).appendingPathComponent(".archiver-probe-\(UUID().uuidString)")
-        guard FileManager.default.createFile(atPath: probe, contents: Data()) else { return false }
-        try? FileManager.default.removeItem(atPath: probe)
-        return true
+        access(dir, W_OK) == 0
     }
 
     /// Gerekiyorsa izin ister. false → kullanıcı vazgeçti.
@@ -83,16 +87,21 @@ enum FolderAccess {
     }
 
     static func resetAll() {
-        for u in active { u.stopAccessingSecurityScopedResource() }
+        for item in active { item.url.stopAccessingSecurityScopedResource() }
         active = []
         UserDefaults.standard.removeObject(forKey: key)
     }
 
     private static func remember(_ url: URL) {
         guard let data = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) else { return }
-        var list = UserDefaults.standard.array(forKey: key) as? [Data] ?? []
-        list.append(data)
-        UserDefaults.standard.set(list, forKey: key)
-        if url.startAccessingSecurityScopedResource() { active.append(url) }
+        let path = url.standardizedFileURL.path
+        if let idx = active.firstIndex(where: { $0.url.standardizedFileURL.path == path }) {
+            active[idx].url.stopAccessingSecurityScopedResource()
+            active.remove(at: idx)
+        }
+        if url.startAccessingSecurityScopedResource() {
+            active.append((url, data))
+        }
+        UserDefaults.standard.set(active.map(\.data), forKey: key)
     }
 }

@@ -21,14 +21,21 @@ enum Quarantine {
     static func apply(_ value: Data, dest: String, tops: [String], since: Date) {
         let fm = FileManager.default
         let limit = since.timeIntervalSince1970 - 2   // HFS+/FAT zaman damgaları saniye hassasiyetinde
-        func info(_ p: String) -> (changed: Bool, isDir: Bool)? {
+        func info(_ p: String) -> (changed: Bool, isDir: Bool, mode: mode_t)? {
             var st = stat()
             guard lstat(p, &st) == 0 else { return nil }
             let ctime = Double(st.st_ctimespec.tv_sec) + Double(st.st_ctimespec.tv_nsec) / 1e9
-            return (ctime >= limit, (st.st_mode & S_IFMT) == S_IFDIR)
+            return (ctime >= limit, (st.st_mode & S_IFMT) == S_IFDIR, st.st_mode)
         }
-        func tag(_ p: String) {
-            _ = value.withUnsafeBytes { setxattr(p, attr, $0.baseAddress, value.count, 0, XATTR_NOFOLLOW) }
+        func tag(_ p: String, mode: mode_t) {
+            let rc = value.withUnsafeBytes { setxattr(p, attr, $0.baseAddress, value.count, 0, XATTR_NOFOLLOW) }
+            if rc != 0, errno == EACCES, (mode & S_IFMT) != S_IFLNK, (mode & S_IWUSR) == 0 {
+                let perms = mode & 0o7777
+                if chmod(p, perms | S_IWUSR) == 0 {
+                    _ = value.withUnsafeBytes { setxattr(p, attr, $0.baseAddress, value.count, 0, XATTR_NOFOLLOW) }
+                    _ = chmod(p, perms)
+                }
+            }
         }
 
         // Üst düzey adlar + yeniden adlandırılarak (-aou) çıkan yeni öğeler
@@ -39,11 +46,11 @@ enum Quarantine {
         for name in roots {
             let root = (dest as NSString).appendingPathComponent(name)
             guard let r = info(root) else { continue }
-            if r.changed { tag(root) }
+            if r.changed { tag(root, mode: r.mode) }
             guard r.isDir, let walker = fm.enumerator(atPath: root) else { continue }
             for case let rel as String in walker {
                 let p = (root as NSString).appendingPathComponent(rel)
-                if info(p)?.changed == true { tag(p) }
+                if let childInfo = info(p), childInfo.changed { tag(p, mode: childInfo.mode) }
             }
         }
     }

@@ -44,6 +44,19 @@ enum RarTools {
 
     static var available: Bool { rarURL != nil }
 
+    /// Uygulama tarafından kurulmuş veya özel yol verilmiş RAR mı (Homebrew/sistem kopyası kaldırılamaz)
+    static var isManagedInstall: Bool {
+        #if APPSTORE
+        return false
+        #else
+        guard let url = rarURL else { return false }
+        let managed = (installDir as NSString).appendingPathComponent("rar")
+        if url.path == managed { return true }
+        if let custom = UserDefaults.standard.string(forKey: "RarPath"), !custom.isEmpty, url.path == custom { return true }
+        return false
+        #endif
+    }
+
     /// "RAR 7.23" gibi; çalışmazsa nil
     static var version: String? {
         guard let url = rarURL else { return nil }

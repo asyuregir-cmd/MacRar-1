@@ -7,6 +7,13 @@ SEVENZIP_VERSION="${SEVENZIP_VERSION:-2604}"   # 7-Zip 26.04
 mkdir -p tools && cd tools
 echo "▸ Downloading 7-Zip ${SEVENZIP_VERSION} for macOS"
 curl -fL -o 7z.tar.xz "https://github.com/ip7z/7zip/releases/download/${SEVENZIP_VERSION:0:2}.${SEVENZIP_VERSION:2:2}/7z${SEVENZIP_VERSION}-mac.tar.xz"
+ACTUAL_SHA=$(shasum -a 256 7z.tar.xz | awk '{print $1}')
+echo "  SHA-256: $ACTUAL_SHA"
+if [[ -n "$SEVENZIP_SHA256" && "$ACTUAL_SHA" != "$SEVENZIP_SHA256" ]]; then
+  echo "✘ SHA-256 uyuşmuyor! Beklenen: $SEVENZIP_SHA256"
+  rm -f 7z.tar.xz
+  exit 1
+fi
 rm -rf _7z && mkdir -p _7z
 tar -xJf 7z.tar.xz -C _7z
 cp _7z/7zz .

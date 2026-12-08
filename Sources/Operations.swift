@@ -15,7 +15,8 @@ enum Ops {
         var sawPercent = false
         var fileIndex = 0
         var lastName = ""
-        job.onEvent = { ev in
+        job.onEvent = { [weak panel] ev in
+            guard let panel else { return }
             switch ev {
             case .file(let name):
                 panel.setFile(displayName?(name) ?? name)
@@ -33,9 +34,10 @@ enum Ops {
                 panel.setFraction(Double(pct) / 100.0)
             }
         }
-        panel.onCancel = { job.cancel() }
+        panel.onCancel = { [weak job] in job?.cancel() }
         panel.show(on: host)
         job.start(stages: stages, cwd: cwd) { result in
+            panel.onCancel = nil
             panel.dismiss()
             completion(result)
         }
@@ -83,6 +85,48 @@ enum Ops {
                 return nil
             }
         }
+    }
+
+    /// Arşivi ana thread'i kilitlemeden arka planda listeler; gerekirse ana thread'de şifre sorar.
+    static func listInteractiveAsync(archive: String, password: String?, completion: @escaping (ArchiveInfo?, String?) -> Void) {
+        let folder = (archive as NSString).deletingLastPathComponent
+        if Formats.isMultiVolume(archive) || !FileManager.default.isReadableFile(atPath: archive) {
+            guard FolderAccess.ensure(folder, write: false) else { completion(nil, password); return }
+        }
+        let startedWithPassword = password?.isEmpty == false
+        func attempt(pw: String?, wrong: Bool) {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let outcome = RarRunner.list(archive, password: pw)
+                switch outcome {
+                case .ok(var info):
+                    if wrong {
+                        info.headersEncrypted = true
+                    } else if startedWithPassword, info.hasEncryptedFiles || info.entries.isEmpty,
+                              case .wrongPassword = RarRunner.list(archive, password: nil) {
+                        info.headersEncrypted = true
+                    }
+                    DispatchQueue.main.async { completion(info, pw) }
+                case .wrongPassword:
+                    DispatchQueue.main.async {
+                        guard let nextPw = Dialogs.askPassword(archiveName: name(archive), wrong: wrong) else {
+                            completion(nil, pw)
+                            return
+                        }
+                        attempt(pw: nextPw, wrong: true)
+                    }
+                case .error(let r):
+                    DispatchQueue.main.async {
+                        if r.notArchive {
+                            Dialogs.error(L("Arşiv açılamadı"), LF("\"%@\" desteklenen bir arşiv değil.", name(archive)))
+                        } else {
+                            Dialogs.error(L("Arşiv açılamadı"), r.errorSummary, details: r.output)
+                        }
+                        completion(nil, pw)
+                    }
+                }
+            }
+        }
+        attempt(pw: password, wrong: false)
     }
 
     // MARK: Çıkartma
@@ -258,7 +302,7 @@ enum Ops {
                             completion(false, password); return
                         }
                         if r.code == 1, !quiet { Dialogs.info(L("Çıkartma uyarılarla tamamlandı"), r.errorSummary) }
-                        completion(true, password)
+                        completion(done.failed.isEmpty, password)
                     }
                 }
             }
@@ -324,7 +368,7 @@ enum Ops {
                 for child in rawContents(path) {
                     _ = place((path as NSString).appendingPathComponent(child), at: (target as NSString).appendingPathComponent(child), mode: .rename)
                 }
-                try? fm.removeItem(atPath: path)   // yalnız boşsa gider; taşınamayan kaldıysa yerinde kalır
+                _ = rmdir(path)   // POSIX rmdir: yalnız boşsa gider; taşınamayan kaldıysa yerinde kalır
             } else {
                 // Yalnızca büyük-küçük harfle ayrılan iki ad ("ÖDEV.txt", "ödev.txt"): harf duyarsız diskte aynı
                 // yer. 7zz'nin yeniden adlandırma kipi gibi ikincisi "_1" eki alır; bozuk adla kalmaz.
@@ -359,8 +403,8 @@ enum Ops {
         case .rename:
             return move(to: renamedPath(dst))
         case .overwrite:
-            // Dosya: önce yenisi yerine konur, eski ancak bu başarılıysa gider (yarıda kalırsa eski korunur)
-            if !isRealDirectory(dst), !isDirectoryPath(src) {
+            // Dosya veya sembolik bağ: önce yenisi yerine konur, eski ancak bu başarılıysa gider (yarıda kalırsa eski korunur)
+            if !isRealDirectory(dst), !isRealDirectory(src) {
                 return (try? fm.replaceItemAt(URL(fileURLWithPath: dst), withItemAt: URL(fileURLWithPath: src))) != nil ? .placed(dst) : .failed
             }
             guard (try? fm.removeItem(atPath: dst)) != nil else { return .failed }
@@ -442,14 +486,31 @@ enum Ops {
         var o = options
         if o.format.isRar, !RarTools.ensureAvailable() { completion(false, o.archivePath); return }
         guard FolderAccess.ensure((o.archivePath as NSString).deletingLastPathComponent, write: true) else { completion(false, o.archivePath); return }
-        if FileManager.default.fileExists(atPath: o.archivePath) {
+        func nextUniqueArchivePath(for opts: CompressOptions) -> String {
+            var candidate = opts
+            var i = 2
+            let ns = opts.archivePath as NSString
+            let dir = ns.deletingLastPathComponent
+            let ext = opts.format.ext
+            let basePath = opts.format.replacingExtension(in: opts.archivePath)
+            let stem = (String(basePath.dropLast(ext.count + 1)) as NSString).lastPathComponent
+            while entryExists(candidate.archivePath) || (candidate.firstVolumePath.map(entryExists) ?? false) {
+                candidate.archivePath = (dir as NSString).appendingPathComponent("\(stem) \(i).\(ext)")
+                i += 1
+            }
+            return candidate.archivePath
+        }
+        let existingTarget = entryExists(o.archivePath) ? o.archivePath : (o.firstVolumePath.flatMap { entryExists($0) ? $0 : nil })
+        if let existingPath = existingTarget {
             let alert = NSAlert()
-            alert.messageText = LF("\"%@\" zaten var", name(o.archivePath))
-            if o.format.supportsAppend {
+            alert.messageText = LF("\"%@\" zaten var", name(existingPath))
+            let canAppend = o.format.supportsAppend && o.volumeSize == nil && existingPath == o.archivePath
+            if canAppend {
                 // Mevcut arşiv şifreli mi? (şifresiz listeleme denemesi)
+                var existingInfo: ArchiveInfo? = nil
                 var existingEncrypted = false
                 switch RarRunner.list(o.archivePath, password: nil) {
-                case .ok(let ex): existingEncrypted = ex.hasEncryptedFiles
+                case .ok(let ex): existingInfo = ex; existingEncrypted = ex.hasEncryptedFiles
                 case .wrongPassword: existingEncrypted = true
                 case .error: break
                 }
@@ -461,7 +522,7 @@ enum Ops {
                     Dialogs.activate()
                     switch alert.runModal() {
                     case .alertFirstButtonReturn:
-                        o.archivePath = uniquePath(o.archivePath)
+                        o.archivePath = nextUniqueArchivePath(for: o)
                     case .alertSecondButtonReturn:
                         var pw: String? = nil
                         guard let existing = listInteractive(archive: o.archivePath, password: &pw) else { completion(false, o.archivePath); return }
@@ -477,9 +538,15 @@ enum Ops {
                     alert.addButton(withTitle: L("İptal"))
                     Dialogs.activate()
                     switch alert.runModal() {
-                    case .alertFirstButtonReturn: o.archivePath = uniquePath(o.archivePath)
-                    case .alertSecondButtonReturn: break
-                    default: completion(false, o.archivePath); return
+                    case .alertFirstButtonReturn:
+                        o.archivePath = nextUniqueArchivePath(for: o)
+                    case .alertSecondButtonReturn:
+                        if let existing = existingInfo, existing.legacyNames {
+                            add(info: existing, items: items, password: o.password, host: host) { ok, _ in completion(ok, o.archivePath) }
+                            return
+                        }
+                    default:
+                        completion(false, o.archivePath); return
                     }
                 }
             } else {
@@ -487,8 +554,14 @@ enum Ops {
                 alert.addButton(withTitle: L("Yeni Arşiv Oluştur"))
                 alert.addButton(withTitle: L("İptal"))
                 Dialogs.activate()
-                if alert.runModal() == .alertFirstButtonReturn { o.archivePath = uniquePath(o.archivePath) } else { completion(false, o.archivePath); return }
+                if alert.runModal() == .alertFirstButtonReturn { o.archivePath = nextUniqueArchivePath(for: o) } else { completion(false, o.archivePath); return }
             }
+        }
+        // Arşiv kaynak klasörlerden birinin içindeyse hiçbir biçimde -sdel / -df verilmesin (arşiv de silinirdi)
+        var skippedDeleteInsideSource = false
+        if o.deleteAfter, o.archiveIsInsideSource(items: items) {
+            o.deleteAfter = false
+            skippedDeleteInsideSource = true
         }
         let cwd = (o.archivePath as NSString).deletingLastPathComponent
         let steps = o.buildSteps(items: items)
@@ -497,7 +570,9 @@ enum Ops {
             // tar.gz/xz/bz2'de "kaynakları sil": iş tamamen bitince, güvenliyse Çöp'e taşı
             let remove = o.sourcesToRemoveAfterSuccess(items: items, hadWarnings: !warnings.isEmpty)
             var keptNote: String? = nil
-            if o.removesSourcesAfterSuccess, remove.isEmpty {
+            if skippedDeleteInsideSource {
+                keptNote = L("Arşiv kaynak klasörün içinde olduğu için kaynak dosyalar silinmedi.")
+            } else if o.removesSourcesAfterSuccess, remove.isEmpty {
                 keptNote = o.archiveIsInsideSource(items: items)
                     ? L("Arşiv kaynak klasörün içinde olduğu için kaynak dosyalar silinmedi.")
                     : L("Bazı dosyalar arşive girmediği için kaynak dosyalar silinmedi.")
@@ -669,7 +744,7 @@ enum Ops {
         }
     }
 
-    private static func entryExists(_ path: String) -> Bool {
+    static func entryExists(_ path: String) -> Bool {
         var st = stat()
         return lstat(path, &st) == 0
     }
