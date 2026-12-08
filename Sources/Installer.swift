@@ -18,7 +18,8 @@ enum Installer {
         if UserDefaults.standard.bool(forKey: declinedKey) { return false }
         let p = Bundle.main.bundlePath
         let home = AppInfo.realHome
-        return p.hasPrefix("/Volumes/") || p.hasPrefix(home + "/Downloads/") || p.hasPrefix(home + "/Desktop/")
+        return p.hasPrefix("/Volumes/") || p.contains("/AppTranslocation/")
+            || p.hasPrefix(home + "/Downloads/") || p.hasPrefix(home + "/Desktop/")
     }
 
     /// true → kopya /Applications'a taşındı ve oradan yeniden başlatılıyor; çağıran yer başka iş yapmadan dönmeli.
@@ -26,10 +27,10 @@ enum Installer {
         guard shouldOffer else { return false }
         Dialogs.activate()
         let src = Bundle.main.bundlePath
-        let onDMG = src.hasPrefix("/Volumes/")
+        let onReadOnlyMount = src.hasPrefix("/Volumes/") || src.contains("/AppTranslocation/")
         let alert = NSAlert()
         alert.messageText = LF("%@ Uygulamalar klasörüne taşınsın mı?", AppInfo.name)
-        alert.informativeText = onDMG
+        alert.informativeText = onReadOnlyMount
             ? LF("%@ şu anda disk görüntüsünden çalışıyor. Finder sağ tık menüsü ve dosya ilişkilendirmeleri için uygulamanın Uygulamalar klasöründe olması gerekir. Taşıdıktan sonra disk görüntüsünü çıkarabilirsiniz.", AppInfo.name)
             : LF("%@ şu anda “%@” klasöründe. Finder sağ tık menüsü ve dosya ilişkilendirmeleri için uygulamanın Uygulamalar klasöründe olması gerekir.", AppInfo.name, ((src as NSString).deletingLastPathComponent as NSString).lastPathComponent)
         alert.addButton(withTitle: L("Uygulamalar Klasörüne Taşı"))
@@ -51,11 +52,21 @@ enum Installer {
 
     private static func move(from src: String) throws -> String {
         let fm = FileManager.default
-        let dest = "/Applications/" + (src as NSString).lastPathComponent
-        if fm.fileExists(atPath: dest) { try fm.removeItem(atPath: dest) }   // eski sürümün üzerine yaz
-        try fm.copyItem(atPath: src, toPath: dest)
-        // Disk görüntüsü salt okunurdur; İndirilenler/Masaüstü'ndeki kopya çöpe gider (çalışan süreç etkilenmez)
-        if !src.hasPrefix("/Volumes/") { try? fm.trashItem(at: URL(fileURLWithPath: src), resultingItemURL: nil) }
+        let appName = (src as NSString).lastPathComponent
+        let dest = "/Applications/" + appName
+        // Önce geçici ada kopyala, sonra atomik olarak değiştir: kopyalama başarısız olursa mevcut sürüm kaybolmaz
+        let staging = "/Applications/.MacRAR-install-\(UUID().uuidString).app"
+        defer { try? fm.removeItem(atPath: staging) }
+        try fm.copyItem(atPath: src, toPath: staging)
+        if fm.fileExists(atPath: dest) {
+            _ = try fm.replaceItemAt(URL(fileURLWithPath: dest), withItemAt: URL(fileURLWithPath: staging))
+        } else {
+            try fm.moveItem(atPath: staging, toPath: dest)
+        }
+        // Disk görüntüsü / App Translocation salt okunurdur; İndirilenler/Masaüstü'ndeki kopya çöpe gider
+        if !src.hasPrefix("/Volumes/"), !src.contains("/AppTranslocation/") {
+            try? fm.trashItem(at: URL(fileURLWithPath: src), resultingItemURL: nil)
+        }
         return dest
     }
 

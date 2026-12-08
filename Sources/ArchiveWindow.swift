@@ -39,10 +39,13 @@ final class Node: NSObject {
     /// eklenmiş UTF-8 girdiler aynı klasördeyse 7zz ikisini ayrı klasör görür
     var extraPaths: [String] = []
     var key = ""            // normalize yol ("./" yok); filtre ve görüntüleme için
-    let isDir: Bool
+    var isDir: Bool
     var entry: ArchiveEntry?
     var children: [Node] = []
     weak var parent: Node?
+    private(set) var totalSize: Int64 = 0
+    private(set) var totalPacked: Int64 = 0
+    private(set) var containsEncrypted: Bool = false
 
     init(name: String, path: String, isDir: Bool) {
         self.name = name; self.path = path; self.isDir = isDir
@@ -56,17 +59,25 @@ final class Node: NSObject {
     /// Ağaçta genişletilebilir mi?
     var isExpandable: Bool { isDir && !isBundle }
 
-    var totalSize: Int64 {
-        if !isDir { return entry?.size ?? 0 }
-        return children.reduce(0) { $0 + $1.totalSize }
-    }
-    var totalPacked: Int64 {
-        if !isDir { return entry?.packedSize ?? 0 }
-        return children.reduce(0) { $0 + $1.totalPacked }
-    }
-    var containsEncrypted: Bool {
-        if !isDir { return entry?.encrypted ?? false }
-        return children.contains { $0.containsEncrypted }
+    private func computeAggregates() {
+        if children.isEmpty {
+            totalSize = isDir ? 0 : (entry?.size ?? 0)
+            totalPacked = isDir ? 0 : (entry?.packedSize ?? 0)
+            containsEncrypted = isDir ? false : (entry?.encrypted ?? false)
+            return
+        }
+        var sizeSum: Int64 = 0
+        var packedSum: Int64 = 0
+        var anyEncrypted = false
+        for c in children {
+            c.computeAggregates()
+            sizeSum += c.totalSize
+            packedSum += c.totalPacked
+            if c.containsEncrypted { anyEncrypted = true }
+        }
+        totalSize = sizeSum
+        totalPacked = packedSum
+        containsEncrypted = anyEncrypted
     }
 
     func sortRecursively(key: String = "name", ascending: Bool = true) {
@@ -105,23 +116,25 @@ final class Node: NSObject {
             let toolLevels = e.sevenZipName.flatMap(ArchivePath.levels).flatMap { $0.count == levels.count ? $0 : nil }
             var parent = root
             for (i, lv) in levels.enumerated() {
+                let isLast = i == levels.count - 1
                 let node: Node
                 if let existing = map[lv.key] {
                     node = existing
+                    if !isLast || e.isDirectory { node.isDir = true }
                     let toolPath = toolLevels?[i].path ?? lv.path
                     if toolPath != node.path, !node.extraPaths.contains(toolPath) { node.extraPaths.append(toolPath) }
                 } else {
-                    let isLast = i == levels.count - 1
                     node = Node(name: lv.name, path: toolLevels?[i].path ?? lv.path, isDir: !isLast || e.isDirectory)
                     node.key = lv.key
                     node.parent = parent
                     parent.children.append(node)
                     map[lv.key] = node
                 }
-                if i == levels.count - 1 { node.entry = e }
+                if isLast { node.entry = e }
                 parent = node
             }
         }
+        root.computeAggregates()
         root.sortRecursively()
         return root
     }
@@ -151,11 +164,15 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate, NSMen
     private let emptyView = EmptyStateView()
     private var sortKey = "name"
     private var sortAscending = true
+    private var reloadGeneration = 0
     private var previewURLs: [URL] = []
+    private var qlGeneration = 0
+    private var qlTempDir: String? = nil
     private let promiseQueue: OperationQueue = {
         let q = OperationQueue(); q.maxConcurrentOperationCount = 1; return q
     }()
-    // Finder'a sürükleme oturumu (soru bir kez sorulur, öğeler tek seferde çıkartılır)
+    // Finder'a sürükleme oturumu (tüm alanlara yalnızca ana kuyrukta erişilir)
+    private var dragSessionID = 0
     private var dragNodes: [Node] = []
     private var dragDecision: Bool? = nil
     private var dragTempDir: String? = nil
@@ -327,45 +344,56 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     // MARK: Arşiv yükleme
 
-    func open(_ path: String) {
+    func open(_ path: String, onFinish: ((Bool) -> Void)? = nil) {
         archivePath = path
         password = nil
-        reload()
+        reload(onFinish: onFinish)
     }
 
-    private func reload() {
-        guard let path = archivePath else { return }
-        guard let info = Ops.listInteractive(archive: path, password: &password) else {
-            // açılamadı: pencereyi boş bırak
-            if self.info == nil { archivePath = nil }
-            updateStatus()
-            return
+    private func reload(onFinish: ((Bool) -> Void)? = nil) {
+        guard let path = archivePath else { onFinish?(false); return }
+        reloadGeneration += 1
+        let gen = reloadGeneration
+        statusLabel.stringValue = L("Açılıyor…")
+        Ops.listInteractiveAsync(archive: path, password: password) { [weak self] info, pw in
+            guard let self, self.reloadGeneration == gen else { return }
+            self.password = pw
+            guard let info else {
+                // açılamadı: pencereyi boş bırak
+                if self.info == nil { self.archivePath = nil }
+                self.updateStatus()
+                onFinish?(false)
+                return
+            }
+            self.info = info
+            self.root = Node.buildTree(info.entries)
+            self.root.sortRecursively(key: self.sortKey, ascending: self.sortAscending)
+            self.applyFilter()
+            self.window?.title = (path as NSString).lastPathComponent
+            self.window?.subtitle = AppInfo.abbreviate((path as NSString).deletingLastPathComponent)
+            self.window?.representedURL = URL(fileURLWithPath: path)
+            self.outline.reloadData()
+            if self.root.children.count == 1, let only = self.root.children.first, only.isExpandable {
+                self.outline.expandItem(only)
+            }
+            if ProcessInfo.processInfo.environment["MACRAR_DEBUG_EXPAND"] != nil {
+                self.outline.expandItem(nil, expandChildren: true)
+            }
+            if let sort = ProcessInfo.processInfo.environment["MACRAR_DEBUG_SORT"] {   // örn. size:desc
+                let parts = sort.split(separator: ":")
+                if let first = parts.first {
+                    self.outline.sortDescriptors = [NSSortDescriptor(key: String(first), ascending: parts.count < 2 || parts[1] != "desc")]
+                }
+            }
+            if let size = ProcessInfo.processInfo.environment["MACRAR_DEBUG_WINDOW"] {
+                let parts = size.split(separator: "x").compactMap { Double($0) }
+                if parts.count == 2 { self.window?.setContentSize(NSSize(width: parts[0], height: parts[1])) }
+            }
+            self.updateStatus()
+            NSDocumentController.shared.noteNewRecentDocumentURL(URL(fileURLWithPath: path))
+            if let dest = ProcessInfo.processInfo.environment["MACRAR_DEBUG_DRAG"] { self.simulateDrag(to: dest) }
+            onFinish?(true)
         }
-        self.info = info
-        root = Node.buildTree(info.entries)
-        root.sortRecursively(key: sortKey, ascending: sortAscending)
-        applyFilter()
-        window?.title = (path as NSString).lastPathComponent
-        window?.subtitle = AppInfo.abbreviate((path as NSString).deletingLastPathComponent)
-        window?.representedURL = URL(fileURLWithPath: path)
-        outline.reloadData()
-        if root.children.count == 1, let only = root.children.first, only.isDir {
-            outline.expandItem(only)
-        }
-        if ProcessInfo.processInfo.environment["MACRAR_DEBUG_EXPAND"] != nil {
-            outline.expandItem(nil, expandChildren: true)
-        }
-        if let sort = ProcessInfo.processInfo.environment["MACRAR_DEBUG_SORT"] {   // örn. size:desc
-            let parts = sort.split(separator: ":")
-            outline.sortDescriptors = [NSSortDescriptor(key: String(parts[0]), ascending: parts.count < 2 || parts[1] != "desc")]
-        }
-        if let size = ProcessInfo.processInfo.environment["MACRAR_DEBUG_WINDOW"] {
-            let parts = size.split(separator: "x").compactMap { Double($0) }
-            if parts.count == 2 { window?.setContentSize(NSSize(width: parts[0], height: parts[1])) }
-        }
-        updateStatus()
-        NSDocumentController.shared.noteNewRecentDocumentURL(URL(fileURLWithPath: path))
-        if let dest = ProcessInfo.processInfo.environment["MACRAR_DEBUG_DRAG"] { simulateDrag(to: dest) }
     }
 
     /// Hata ayıklama: ilk üst düzey öğeleri Finder'a sürüklenmiş gibi hedefe yazar
@@ -401,6 +429,18 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate, NSMen
         updateStatus()
     }
 
+    private func localizedDetails(for info: ArchiveInfo) -> String {
+        var det = info.details
+        if info.headersEncrypted, !det.contains("encrypted headers") { det += ", encrypted headers" }
+        det = det.replacingOccurrences(of: "encrypted headers", with: L("şifreli başlıklar"))
+            .replacingOccurrences(of: "solid", with: L("katı"))
+            .replacingOccurrences(of: "recovery record", with: L("kurtarma kaydı"))
+            .replacingOccurrences(of: "volume", with: L("parça"))
+            .replacingOccurrences(of: "lock", with: L("kilitli"))
+        if info.hasEncryptedFiles && !info.headersEncrypted { det += L(", şifreli dosyalar") }
+        return det
+    }
+
     private func updateStatus() {
         emptyView.isHidden = info != nil
         guard let info else {
@@ -417,15 +457,7 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate, NSMen
         } else {
             parts.append(LF("%d dosya, %@ (paketli %@)", info.fileCount, Fmt.size(info.totalSize), Fmt.size(info.totalPacked)))
         }
-        var det = info.details
-        if info.headersEncrypted, !det.contains("encrypted headers") { det += ", encrypted headers" }
-        det = det.replacingOccurrences(of: "encrypted headers", with: L("şifreli başlıklar"))
-            .replacingOccurrences(of: "solid", with: L("katı"))
-            .replacingOccurrences(of: "recovery record", with: L("kurtarma kaydı"))
-            .replacingOccurrences(of: "volume", with: L("parça"))
-            .replacingOccurrences(of: "lock", with: L("kilitli"))
-        if info.hasEncryptedFiles && !info.headersEncrypted { det += L(", şifreli dosyalar") }
-        parts.append(det)
+        parts.append(localizedDetails(for: info))
         statusLabel.stringValue = parts.joined(separator: "   •   ")
     }
 
@@ -526,10 +558,11 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     @objc func deleteSelected(_ sender: Any?) {
         guard let info else { return }
-        let names = selectedPaths()
+        let nodes = selectedNodes()
+        let names = Self.paths(for: nodes)
         guard !names.isEmpty else { return }
-        let list = names.prefix(5).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ") + (names.count > 5 ? " …" : "")
-        guard Dialogs.confirm(LF("%d öğe arşivden silinsin mi?", names.count), list + L("\n\nBu işlem geri alınamaz."), okTitle: L("Sil"), destructive: true) else { return }
+        let list = nodes.prefix(5).map(\.name).joined(separator: ", ") + (nodes.count > 5 ? " …" : "")
+        guard Dialogs.confirm(LF("%d öğe arşivden silinsin mi?", nodes.count), list + L("\n\nBu işlem geri alınamaz."), okTitle: L("Sil"), destructive: true) else { return }
         Ops.delete(info: info, names: names, password: password, host: window) { [weak self] ok, pw in
             guard let self else { return }
             self.password = pw ?? self.password
@@ -542,13 +575,15 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate, NSMen
         let attrs = (try? FileManager.default.attributesOfItem(atPath: info.path)) ?? [:]
         let fileSize = (attrs[.size] as? Int64) ?? 0
         let text = LF("Dosya: %@\nArşiv boyutu: %@\nBiçim: %@\nDosya sayısı: %d\nKlasör sayısı: %d\nToplam boyut: %@\nPaketli boyut: %@\nŞifreli: %@",
-                      info.path, Fmt.size(fileSize), info.details, info.fileCount, info.entries.count - info.fileCount,
+                      info.path, Fmt.size(fileSize), localizedDetails(for: info), info.fileCount, info.entries.count - info.fileCount,
                       Fmt.size(info.totalSize), Fmt.size(info.totalPacked), info.hasEncryptedFiles ? L("Evet") : L("Hayır"))
         Dialogs.info((info.path as NSString).lastPathComponent, text)
     }
 
     @objc func openSelected(_ sender: Any?) {
-        for n in selectedNodes() { openNode(n) }
+        let nodes = selectedNodes()
+        guard !nodes.isEmpty else { return }
+        openNodes(nodes)
     }
 
     @objc private func doubleClicked() {
@@ -557,23 +592,29 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate, NSMen
         if n.isExpandable {
             if outline.isItemExpanded(n) { outline.collapseItem(n) } else { outline.expandItem(n) }
         } else {
-            openNode(n)
+            openNodes([n])
         }
     }
 
-    private func openNode(_ n: Node) {
-        guard let info else { return }
+    private func openNodes(_ nodes: [Node]) {
+        guard let info, !nodes.isEmpty else { return }
         let tmp = TempDirs.make("open")
-        Ops.extract(info: info, names: [n.path], dest: tmp, password: password, host: window, quiet: true) { [weak self] ok, pw in
+        Ops.extract(info: info, names: Self.paths(for: nodes), dest: tmp, password: password, host: window, quiet: true) { [weak self] ok, pw in
             self?.password = pw ?? self?.password
             guard ok else { return }
-            let target = (tmp as NSString).appendingPathComponent(n.localPath)
-            // 7zz adı bulamazsa ("No files to process") iş yine başarılı biter; sessiz kalmak yerine söylenir
-            guard FileManager.default.fileExists(atPath: target) else {
-                Dialogs.error(L("Dosya açılamadı"), LF("“%@” arşivden çıkartılamadı.", n.name))
-                return
+            var missing: [String] = []
+            for n in nodes {
+                let target = (tmp as NSString).appendingPathComponent(n.localPath)
+                if FileManager.default.fileExists(atPath: target) {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: target))
+                } else {
+                    missing.append(n.name)
+                }
             }
-            NSWorkspace.shared.open(URL(fileURLWithPath: target))
+            // 7zz adı bulamazsa ("No files to process") iş yine başarılı biter; sessiz kalmak yerine söylenir
+            if !missing.isEmpty {
+                Dialogs.error(L("Dosya açılamadı"), LF("“%@” arşivden çıkartılamadı.", missing.prefix(5).joined(separator: ", ")))
+            }
         }
     }
 
@@ -588,19 +629,34 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     @objc func quickLook(_ sender: Any?) {
         if let panel = QLPreviewPanel.shared(), panel.isVisible { panel.orderOut(nil); return }
-        prepareQuickLook { QLPreviewPanel.shared()?.makeKeyAndOrderFront(nil) }
+        prepareQuickLook {
+            guard !self.previewURLs.isEmpty else { return }
+            QLPreviewPanel.shared()?.makeKeyAndOrderFront(nil)
+        }
     }
 
     private func prepareQuickLook(completion: @escaping () -> Void) {
         guard let info else { return }
+        qlGeneration += 1
+        let gen = qlGeneration
         let files = selectedNodes().filter { !$0.isDir }
-        guard !files.isEmpty else { return }
+        guard !files.isEmpty else {
+            previewURLs = []
+            completion()
+            return
+        }
         let tmp = TempDirs.make("ql")
-        Ops.extract(info: info, names: files.map { $0.path }, dest: tmp, password: password, host: window, quiet: true) { [weak self] ok, pw in
-            guard let self else { return }
+        Ops.extract(info: info, names: Self.paths(for: files), dest: tmp, password: password, host: window, quiet: true) { [weak self] ok, pw in
+            guard let self else { try? FileManager.default.removeItem(atPath: tmp); return }
             self.password = pw ?? self.password
-            guard ok else { return }
+            guard self.qlGeneration == gen, ok else {
+                try? FileManager.default.removeItem(atPath: tmp)
+                return
+            }
+            if let oldTmp = self.qlTempDir { try? FileManager.default.removeItem(atPath: oldTmp) }
+            self.qlTempDir = tmp
             self.previewURLs = files.map { URL(fileURLWithPath: (tmp as NSString).appendingPathComponent($0.localPath)) }
+                .filter { FileManager.default.fileExists(atPath: $0.path) }
             completion()
         }
     }
@@ -612,10 +668,6 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate, NSMen
     @objc func searchChanged(_ sender: NSSearchField) {
         filterText = sender.stringValue.trimmingCharacters(in: .whitespaces)
         applyFilter()
-    }
-
-    @objc func selectAllItems(_ sender: Any?) {
-        outline.selectAll(nil)
     }
 
     // MARK: Doğrulama
@@ -649,6 +701,7 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate, NSMen
     // MARK: NSWindowDelegate
 
     func windowWillClose(_ notification: Notification) {
+        if let oldTmp = qlTempDir { try? FileManager.default.removeItem(atPath: oldTmp); qlTempDir = nil }
         AppDelegate.shared.windowClosed(self)
     }
 }
@@ -833,6 +886,7 @@ extension ArchiveWindowController: NSOutlineViewDataSource, NSOutlineViewDelegat
 
     // Arşivden Finder'a sürükleme (dosya vaadi)
     func outlineView(_ outlineView: NSOutlineView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint, forItems draggedItems: [Any]) {
+        dragSessionID += 1
         dragNodes = draggedItems.compactMap { $0 as? Node }
         dragDecision = nil
         dragTempDir = nil
@@ -859,58 +913,75 @@ extension ArchiveWindowController: NSFilePromiseProviderDelegate {
     func operationQueue(for p: NSFilePromiseProvider) -> OperationQueue { promiseQueue }
 
     func filePromiseProvider(_ p: NSFilePromiseProvider, writePromiseTo url: URL, completionHandler: @escaping (Error?) -> Void) {
-        guard let node = p.userInfo as? Node, let info else { completionHandler(nil); return }
+        guard let node = p.userInfo as? Node else { completionHandler(CocoaError(.fileNoSuchFile)); return }
         let sem = DispatchSemaphore(value: 0)
         var error: Error? = nil
 
-        DispatchQueue.main.async { [self] in
-            let nodes = dragNodes.isEmpty ? [node] : dragNodes
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let info = self.info else {
+                error = CocoaError(.fileNoSuchFile)
+                sem.signal()
+                return
+            }
+            let sessionID = self.dragSessionID
+            let nodes = self.dragNodes.isEmpty ? [node] : self.dragNodes
             let destFolder = url.deletingLastPathComponent()
 
+            func finishItem(_ itemError: Error?) {
+                error = itemError
+                if self.dragSessionID == sessionID {
+                    self.dragPending -= 1
+                    if self.dragPending <= 0, let tmp = self.dragTempDir {
+                        self.dragTempDir = nil
+                        DispatchQueue.global(qos: .utility).async {
+                            try? FileManager.default.removeItem(atPath: tmp)
+                        }
+                    }
+                }
+                sem.signal()
+            }
+
             // Oturum başına bir kez sor
-            if dragDecision == nil {
+            if self.dragDecision == nil {
                 let list = nodes.prefix(6).map { $0.name }.joined(separator: ", ") + (nodes.count > 6 ? " …" : "")
                 let destName = destFolder.lastPathComponent
                 let title = nodes.count == 1
                     ? LF("\"%@\" \"%@\" klasörüne çıkartılsın mı?", nodes[0].name, destName)
                     : LF("%d öğe \"%@\" klasörüne çıkartılsın mı?", nodes.count, destName)
-                dragDecision = Dialogs.confirm(title, LF("Arşiv: %@\nHedef: %@\nÖğeler: %@", (info.path as NSString).lastPathComponent, AppInfo.abbreviate(destFolder.path), list), okTitle: L("Çıkart"))
+                self.dragDecision = Dialogs.confirm(title, LF("Arşiv: %@\nHedef: %@\nÖğeler: %@", (info.path as NSString).lastPathComponent, AppInfo.abbreviate(destFolder.path), list), okTitle: L("Çıkart"))
             }
-            guard dragDecision == true else { error = CocoaError(.userCancelled); sem.signal(); return }
+            guard self.dragDecision == true else { finishItem(CocoaError(.userCancelled)); return }
 
-            func moveIntoPlace() {
-                guard let tmp = dragTempDir else { error = CocoaError(.fileNoSuchFile); sem.signal(); return }
+            func copyIntoPlace() {
+                guard let tmp = self.dragTempDir else { finishItem(CocoaError(.fileNoSuchFile)); return }
                 do {
                     let src = URL(fileURLWithPath: (tmp as NSString).appendingPathComponent(node.localPath))
-                    if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-                    try FileManager.default.moveItem(at: src, to: url)
-                } catch let e { error = e }
-                sem.signal()
+                    if Ops.entryExists(url.path) { try FileManager.default.removeItem(at: url) }
+                    // copyItem: hem üst klasör hem içindeki dosya birlikte sürüklendiyse ikisi de başarılı olur (APFS'te CoW)
+                    try FileManager.default.copyItem(at: src, to: url)
+                    finishItem(nil)
+                } catch let e {
+                    finishItem(e)
+                }
             }
 
-            if dragExtracted {
-                if dragExtractOK { moveIntoPlace() } else { error = CocoaError(.userCancelled); sem.signal() }
+            if self.dragExtracted {
+                if self.dragExtractOK { copyIntoPlace() } else { finishItem(CocoaError(.userCancelled)) }
                 return
             }
 
             // İlk öğe: sürüklenen tüm öğeleri tek seferde geçici klasöre çıkart
             let tmp = TempDirs.make("drag")
-            dragTempDir = tmp
-            dragExtracted = true
-            Ops.extract(info: info, names: Self.paths(for: nodes), dest: tmp, password: password, host: window, quiet: true) { ok, pw in
+            self.dragTempDir = tmp
+            self.dragExtracted = true
+            Ops.extract(info: info, names: Self.paths(for: nodes), dest: tmp, password: self.password, host: self.window, quiet: true) { ok, pw in
                 self.password = pw ?? self.password
                 self.dragExtractOK = ok
-                if ok { moveIntoPlace() } else { error = CocoaError(.userCancelled); sem.signal() }
+                if ok { copyIntoPlace() } else { finishItem(CocoaError(.userCancelled)) }
             }
         }
 
         sem.wait()
-        // Son vaat tamamlanınca geçici klasörü temizle
-        dragPending -= 1
-        if dragPending <= 0, let tmp = dragTempDir {
-            try? FileManager.default.removeItem(atPath: tmp)
-            DispatchQueue.main.async { self.dragTempDir = nil }
-        }
         completionHandler(error)
     }
 }

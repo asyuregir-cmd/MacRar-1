@@ -48,6 +48,7 @@ final class PreferencesWindowController: NSWindowController {
     private let languageNote = NSTextField(labelWithString: L("Dil değişikliği uygulama yeniden açılınca geçerli olur."))
     private let toolStatus = NSTextField(labelWithString: "")
     private lazy var toolButton = NSButton(title: "", target: self, action: #selector(toolAction))
+    private lazy var resetFoldersButton = NSButton(title: L("İzinleri Sıfırla"), target: self, action: #selector(resetFoldersAction))
 
     private init() {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 360),
@@ -72,6 +73,9 @@ final class PreferencesWindowController: NSWindowController {
 
         let header1 = NSTextField(labelWithString: L("Hızlı sıkıştırma varsayılanları")); header1.font = .boldSystemFont(ofSize: 12)
         let header2 = NSTextField(labelWithString: L("Davranış")); header2.font = .boldSystemFont(ofSize: 12)
+        let toolButtons = NSStackView(views: [toolButton, resetFoldersButton])
+        toolButtons.orientation = .horizontal
+        toolButtons.spacing = 8
         let grid = NSGridView(views: [
             [NSGridCell.emptyContentView, header1],
             [label(L("Biçim:")), formatPopup],
@@ -85,7 +89,7 @@ final class PreferencesWindowController: NSWindowController {
             [label(L("Dil:")), languagePopup],
             [NSGridCell.emptyContentView, languageNote],
             [label(AppInfo.isAppStore ? L("Klasörler:") : L("RAR aracı:")), toolStatus],
-            [NSGridCell.emptyContentView, toolButton],
+            [NSGridCell.emptyContentView, toolButtons],
             [label(L("Dosyalar:")), NSButton(title: L("Dosya İlişkilendirmeleri…"), target: AppDelegate.shared, action: #selector(AppDelegate.showAssociations(_:)))],
         ])
         updatesBox.isHidden = AppInfo.isAppStore
@@ -110,13 +114,29 @@ final class PreferencesWindowController: NSWindowController {
             let n = FolderAccess.grantedFolders.count
             toolStatus.stringValue = n == 0 ? L("Henüz izin verilmiş klasör yok (Downloads her zaman açık).") : LF("%d klasöre izin verildi.", n)
             toolButton.title = L("Ana Klasöre İzin Ver…")
-        } else if let v = RarTools.version {
-            toolStatus.stringValue = LF("Kurulu: %@", v)
-            toolButton.title = L("RAR Aracını Kaldır")
+            toolButton.isHidden = false
+            resetFoldersButton.isHidden = n == 0
+        } else if let url = RarTools.rarURL, let v = RarTools.version(at: url) {
+            resetFoldersButton.isHidden = true
+            if RarTools.isManagedInstall {
+                toolStatus.stringValue = LF("Kurulu: %@", v)
+                toolButton.title = L("RAR Aracını Kaldır")
+                toolButton.isHidden = false
+            } else {
+                toolStatus.stringValue = LF("Kurulu: %@ (%@)", v, AppInfo.abbreviate(url.path))
+                toolButton.isHidden = true
+            }
         } else {
+            resetFoldersButton.isHidden = true
             toolStatus.stringValue = L("Kurulu değil (RAR oluşturmak için gerekir)")
             toolButton.title = L("RAR Aracını Kur…")
+            toolButton.isHidden = false
         }
+    }
+
+    @objc private func resetFoldersAction() {
+        FolderAccess.resetAll()
+        refreshTool()
     }
 
     @objc private func toolAction() {
@@ -124,7 +144,7 @@ final class PreferencesWindowController: NSWindowController {
             FolderAccess.grantHome()
         } else {
             #if !APPSTORE
-            if RarTools.available { RarTools.uninstall() } else { RarTools.ensureAvailable() }
+            if RarTools.isManagedInstall { RarTools.uninstall() } else if !RarTools.available { RarTools.ensureAvailable() }
             #endif
         }
         refreshTool()

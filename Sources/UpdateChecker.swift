@@ -31,6 +31,7 @@ enum UpdateChecker {
         URLSession.shared.dataTask(with: req) { data, response, error in
             DispatchQueue.main.async {
                 guard error == nil, let data,
+                      let http = response as? HTTPURLResponse, http.statusCode == 200,
                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let tag = json["tag_name"] as? String else {
                     if manual { Dialogs.error(L("Güncelleme denetlenemedi"), L("GitHub'a ulaşılamadı. İnternet bağlantınızı kontrol edin.")) }
@@ -38,11 +39,13 @@ enum UpdateChecker {
                 }
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastCheckKey)
                 let latest = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-                let pageURL = (json["html_url"] as? String).flatMap(URL.init(string:)) ?? releasesPage
-                // "İndir" doğrudan DMG'yi indirsin; yoksa sürüm sayfası
+                let rawPageURL = (json["html_url"] as? String).flatMap(URL.init(string:))
+                let pageURL = (rawPageURL?.scheme?.lowercased() == "https" ? rawPageURL : nil) ?? releasesPage
+                // "İndir" doğrudan DMG'yi indirsin; yoksa sürüm sayfası (yalnızca https)
                 let assets = (json["assets"] as? [[String: Any]]) ?? []
-                let dmgURL = assets.first { ($0["name"] as? String)?.lowercased().hasSuffix(".dmg") == true }
+                let rawDmgURL = assets.first { ($0["name"] as? String)?.lowercased().hasSuffix(".dmg") == true }
                     .flatMap { $0["browser_download_url"] as? String }.flatMap(URL.init(string:))
+                let dmgURL = rawDmgURL?.scheme?.lowercased() == "https" ? rawDmgURL : nil
                 let notes = (json["body"] as? String) ?? ""
                 if isNewer(latest, than: currentVersion) {
                     if !manual, UserDefaults.standard.string(forKey: skipKey) == latest { return }
@@ -57,14 +60,25 @@ enum UpdateChecker {
     }
 
     static func isNewer(_ a: String, than b: String) -> Bool {
-        let pa = a.split(separator: ".").map { Int($0) ?? 0 }
-        let pb = b.split(separator: ".").map { Int($0) ?? 0 }
-        for i in 0..<max(pa.count, pb.count) {
-            let x = i < pa.count ? pa[i] : 0
-            let y = i < pb.count ? pb[i] : 0
+        func splitVersion(_ s: String) -> (nums: [Int], pre: String?) {
+            let parts = s.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+            let nums = parts[0].split(separator: ".").map { Int($0) ?? 0 }
+            let pre = parts.count > 1 && !parts[1].isEmpty ? String(parts[1]) : nil
+            return (nums, pre)
+        }
+        let va = splitVersion(a)
+        let vb = splitVersion(b)
+        for i in 0..<max(va.nums.count, vb.nums.count) {
+            let x = i < va.nums.count ? va.nums[i] : 0
+            let y = i < vb.nums.count ? vb.nums[i] : 0
             if x != y { return x > y }
         }
-        return false
+        switch (va.pre, vb.pre) {
+        case (nil, .some): return true     // kararlı sürüm ön-sürümden yenidir (1.5.0 > 1.5.0-beta1)
+        case (.some, nil): return false
+        case (.some(let pa), .some(let pb)): return pa.localizedStandardCompare(pb) == .orderedDescending
+        case (nil, nil): return false
+        }
     }
 
     private static func present(latest: String, page: URL, notes: String) {

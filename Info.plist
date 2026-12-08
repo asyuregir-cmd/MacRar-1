@@ -38,6 +38,8 @@
 				<string>org.tukaani.xz-archive</string>
 				<string>public.archive</string>
 				<string>com.mesut.macrar.archive</string>
+				<string>com.mesut.macrar.disk-image</string>
+				<string>com.mesut.macrar.package</string>
 				<string>com.microsoft.cab-archive</string>
 				<string>public.iso-image</string>
 				<string>com.sun.java-archive</string>
@@ -205,6 +207,46 @@
 				<string>public.archive</string>
 			</array>
 			<key>UTTypeDescription</key>
+			<string>7-Zip Archive</string>
+			<key>UTTypeIdentifier</key>
+			<string>org.7-zip.7-zip-archive</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>7z</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/x-7z-compressed</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.archive</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>CAB Archive</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.microsoft.cab-archive</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>cab</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.archive</string>
+			</array>
+			<key>UTTypeDescription</key>
 			<string>Archive</string>
 			<key>UTTypeIdentifier</key>
 			<string>com.mesut.macrar.archive</string>
@@ -212,13 +254,11 @@
 			<dict>
 				<key>public.filename-extension</key>
 				<array>
-					<string>7z</string>
 					<string>zst</string>
 					<string>tzst</string>
 					<string>lz4</string>
 					<string>lzma</string>
 					<string>tlz</string>
-					<string>cab</string>
 					<string>arj</string>
 					<string>lzh</string>
 					<string>lha</string>
@@ -226,24 +266,57 @@
 					<string>wim</string>
 					<string>swm</string>
 					<string>esd</string>
-					<string>deb</string>
-					<string>rpm</string>
 					<string>xar</string>
 					<string>zipx</string>
 					<string>001</string>
 					<string>tbz</string>
 					<string>tbz2</string>
 					<string>txz</string>
-					<string>tgz</string>
 					<string>br</string>
 					<string>uue</string>
 					<string>squashfs</string>
 					<string>cramfs</string>
+					<string>chm</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.disk-image</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Disk Image</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.mesut.macrar.disk-image</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
 					<string>vhd</string>
 					<string>vhdx</string>
 					<string>vmdk</string>
 					<string>qcow2</string>
-					<string>chm</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.archive</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Package</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.mesut.macrar.package</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>deb</string>
+					<string>rpm</string>
 					<string>msi</string>
 					<string>nupkg</string>
 				</array>

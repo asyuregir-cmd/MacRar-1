@@ -95,8 +95,14 @@ def screenshots():
 def review():
     ver = mac_version()
     notes = open(os.path.join(ROOT, "docs/appstore/review-notes.txt"), encoding="utf-8").read().split("Notes:\n", 1)[1].strip()
-    attrs = {"contactFirstName": "Mesut", "contactLastName": "Çevik", "contactPhone": "+905437154484",
-             "contactEmail": "mesutcevik@gmail.com", "demoAccountRequired": False, "notes": notes}
+    first = os.environ.get("ASC_CONTACT_FIRST_NAME", _cfg.get("contact_first_name", ""))
+    last = os.environ.get("ASC_CONTACT_LAST_NAME", _cfg.get("contact_last_name", ""))
+    phone = os.environ.get("ASC_CONTACT_PHONE", _cfg.get("contact_phone", ""))
+    email = os.environ.get("ASC_CONTACT_EMAIL", _cfg.get("contact_email", ""))
+    if not (first and last and phone and email):
+        raise SystemExit("signing/asc.json içinde contact_first_name/contact_last_name/contact_phone/contact_email (veya ASC_CONTACT_* ortam değişkenleri) gerekli")
+    attrs = {"contactFirstName": first, "contactLastName": last, "contactPhone": phone,
+             "contactEmail": email, "demoAccountRequired": False, "notes": notes}
     cur = req("GET", f"/v1/appStoreVersions/{ver['id']}/appStoreReviewDetail").get("data")
     if cur:
         req("PATCH", f"/v1/appStoreReviewDetails/{cur['id']}", {"data": {"type": "appStoreReviewDetails", "id": cur["id"], "attributes": attrs}})

@@ -19,6 +19,9 @@ cd "$(dirname "$0")"
 # exFAT/ağ disklerinde codesign "._" yan dosyaları bırakır; doğrulama ve notarizasyon bozulur. Paket APFS'teki geçici bir
 # klasöre alınır (ditto, xattr'ları yerel biçime taşır), imzalama ve paketleme oradan yapılır; çıktılar yine dist/ altına yazılır.
 WORK=$(mktemp -d)
+STAGE=""
+NOTES=""
+trap 'rm -rf "$WORK" "$STAGE" "$NOTES"' EXIT
 ditto "build/MacRAR.app" "$WORK/MacRAR.app"
 APP="$WORK/MacRAR.app"
 PROFILE="${PROFILE:-MacRAR}"

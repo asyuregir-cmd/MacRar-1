@@ -95,17 +95,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         #if !APPSTORE
-        // Finder sağ tık komutları: bu kurulum (yol + sürüm) için henüz kurulmadıysa sessizce kur
-        let stamp = Bundle.main.bundlePath + "|" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")
+        // Finder sağ tık komutları: bu kurulum (yol + sürüm + dil) için henüz kurulmadıysa arka planda kur
+        let stamp = Bundle.main.bundlePath + "|" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") + "|" + (L10n.isTurkish ? "tr" : "en")
         if UserDefaults.standard.string(forKey: "QuickActionsInstalledFor") != stamp, Installer.isInApplications {
-            QuickActions.installAll()
-            UserDefaults.standard.set(stamp, forKey: "QuickActionsInstalledFor")
+            DispatchQueue.global(qos: .utility).async {
+                QuickActions.installAll()
+                DispatchQueue.main.async {
+                    UserDefaults.standard.set(stamp, forKey: "QuickActionsInstalledFor")
+                }
+            }
         }
         // Yalnızca pencereli kullanımda, günde bir kez; açık bir soru varsa onun kapanmasını bekler
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if Prefs.checkUpdates { UpdateChecker.checkAutomatically() } }
         #endif
         // İlk açılışta dosya ilişkilendirme önerisi (yalnızca Uygulamalar klasöründen çalışırken; şifre sorusu vb. açıksa bekler)
-        if Bundle.main.bundlePath.hasPrefix("/Applications/") || ProcessInfo.processInfo.environment["MACRAR_DEBUG_ASSOC"] != nil {
+        let inApps = Bundle.main.bundlePath.hasPrefix("/Applications/") || Bundle.main.bundlePath.hasPrefix(AppInfo.realHome + "/Applications/")
+        if inApps || ProcessInfo.processInfo.environment["MACRAR_DEBUG_ASSOC"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 Dialogs.whenIdle {
                     if ProcessInfo.processInfo.environment["MACRAR_DEBUG_ASSOC"] != nil { Associations.show(firstLaunch: true) }
@@ -119,17 +124,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Finder servisinden gelen komut: uygulama açık kalır; yalnızca servis için açıldıysa ve pencere yoksa kapanır
     func runServiceCommand(_ cmd: Command) {
-        serviceMode = true
+        activeServiceCommands += 1
         NSApp.activate(ignoringOtherApps: true)
         runCommand(cmd)
     }
-    private var serviceMode = false
+    private var activeServiceCommands = 0
 
-    /// Komut bitti: komut satırı modunda çık; servis modunda gerekirse çık
+    /// Komut bitti: komut satırı modunda çık; servis modunda tüm işler bittiyse ve gerekirse çık
     private func finishCommand() {
-        if serviceMode {
-            serviceMode = false
-            if launchedForService, windows.allSatisfy({ !($0.window?.isVisible ?? false) }) { NSApp.terminate(nil) }
+        if !headless {
+            activeServiceCommands = max(0, activeServiceCommands - 1)
+            if activeServiceCommands == 0, launchedForService,
+               windows.allSatisfy({ !($0.window?.isVisible ?? false) }) {
+                NSApp.terminate(nil)
+            }
             return
         }
         NSApp.terminate(nil)
@@ -172,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         handleOpen(files)
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !headless && !serviceMode }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !headless && activeServiceCommands == 0 }
 
     func applicationWillTerminate(_ notification: Notification) { TempDirs.cleanupAll() }
 
@@ -235,9 +243,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         wc.showWindow(nil)
         wc.window?.makeKeyAndOrderFront(nil)
-        wc.open(path)
-        // Açılamadıysa yalnızca bu iş için yaratılan pencere kapanır; kullanıcının boş penceresi yerinde kalır
-        if wc.info == nil, created, windows.count > 1 { wc.close() }
+        wc.open(path) { [weak self, weak wc] ok in
+            // Açılamadıysa yalnızca bu iş için yaratılan pencere kapanır; kullanıcının boş penceresi yerinde kalır
+            if !ok, created, let self, let wc, self.windows.count > 1 { wc.close() }
+        }
     }
 
     /// Seçenek penceresi gösterip sıkıştırır. completion(oluşan arşiv yolu / nil)
@@ -321,14 +330,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for p in paths {
             let ns = p as NSString
             if let m = regex.firstMatch(in: p, range: NSRange(location: 0, length: ns.length)) {
-                let base = ns.substring(with: m.range(at: 1))
+                let key = ns.substring(with: m.range(at: 1)).lowercased()
                 let numRange = m.range(at: 2).location != NSNotFound ? m.range(at: 2) : m.range(at: 3)
                 let num = Int(ns.substring(with: numRange)) ?? 0
-                if let cur = best[base] {
-                    if num < cur.0 { best[base] = (num, p) }
+                if let cur = best[key] {
+                    if num < cur.0 { best[key] = (num, p) }
                 } else {
-                    best[base] = (num, p)
-                    order.append(base)
+                    best[key] = (num, p)
+                    order.append(key)
                 }
             } else {
                 result.append(p)
@@ -515,7 +524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let viewItem = NSMenuItem(); main.addItem(viewItem)
         let view = NSMenu(title: L("Görünüm"))
-        view.addItem(withTitle: L("Göz At"), action: #selector(ArchiveWindowController.quickLook(_:)), keyEquivalent: " ").keyEquivalentModifierMask = []
+        view.addItem(withTitle: L("Göz At"), action: #selector(ArchiveWindowController.quickLook(_:)), keyEquivalent: "")
         view.addItem(.separator())
         let ea = view.addItem(withTitle: L("Tümünü Genişlet"), action: #selector(ArchiveWindowController.expandAll(_:)), keyEquivalent: String(UnicodeScalar(NSRightArrowFunctionKey)!))
         ea.keyEquivalentModifierMask = [.command, .option]
