@@ -1,0 +1,23 @@
+name: macOS Build & Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch 7-Zip (7zz)
+        run: ./fetch-tools.sh
+
+      - name: Build & Test (GitHub variant)
+        run: ./build.sh
+
+      - name: Build & Test (App Store variant)
+        run: ./build.sh appstore
